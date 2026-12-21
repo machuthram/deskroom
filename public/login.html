@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1b2b">
+<meta name="robots" content="noindex">
+<title>Sign in to Deskroom</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='6' y='14' width='88' height='60' rx='8' fill='%23333'/><rect x='12' y='20' width='76' height='48' rx='3' fill='%236f5bd6'/><rect x='0' y='78' width='100' height='8' rx='4' fill='%23999'/></svg>">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  /* the lock screen of this desktop: its own wallpaper, one frosted panel */
+  body.signin { background: var(--wp) center / cover; display: grid; place-items: center; overflow: auto; min-height: 100%; padding: 24px; color: #fff; user-select: auto; -webkit-user-select: auto; }
+  .si { width: min(320px, 100%); display: grid; justify-items: center; gap: 14px; }
+  .si-mark { width: 46px; height: 36px; border: 4px solid currentColor; border-bottom-width: 8px; border-radius: 9px; opacity: .95; }
+  .si h1 { margin: 0 0 6px; font-size: 26px; font-weight: 600; letter-spacing: -.01em; text-shadow: 0 1px 12px rgba(0,0,0,.25); }
+  .si form { width: 100%; display: grid; gap: 10px; padding: 18px; border-radius: 18px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.26);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4); box-shadow: 0 18px 50px rgba(0,0,0,.25); }
+  .si input { height: 44px; padding: 0 14px; border-radius: 11px; border: 1px solid rgba(255,255,255,.34); background: rgba(255,255,255,.2); color: #fff; font-size: 16px; }
+  .si input::placeholder { color: rgba(255,255,255,.78); }
+  .si input:focus-visible, .si button:focus-visible, .si summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .si button { height: 44px; border: 0; border-radius: 11px; background: #fff; color: #1d1d1f; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .si button:disabled { opacity: .6; cursor: progress; }
+  #msg { margin: 0; padding: 9px 12px; border-radius: 10px; background: rgba(150,16,40,.62); font-size: 14px; line-height: 1.4; }
+  .si details { font-size: 13px; line-height: 1.45; text-align: center; opacity: .92; }
+  .si summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .si details p { margin: 8px 0 0; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
+  .si code { font: 12px var(--mono); background: rgba(0,0,0,.28); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .shake { animation: shake .36s cubic-bezier(.36,.07,.19,.97); }
+  @keyframes shake { 20%, 60% { transform: translateX(-7px); } 40%, 80% { transform: translateX(7px); } }
+  @media (prefers-reduced-motion: reduce) { .shake { animation: none; } }
+</style>
+<script src="login.js" defer></script>
+</head>
+<body class="signin">
+<main class="si">
+  <div class="si-mark" aria-hidden="true"></div>
+  <h1>Deskroom</h1>
+  <!-- method=post: even with scripts off, the password never ends up in an address -->
+  <form id="signin" method="post" action="/api/login">
+    <input name="username" autocomplete="username" value="deskroom" hidden>
+    <label class="sr" for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password" required autofocus>
+    <label class="sr" for="code" id="code-label" hidden>Code from your authenticator app</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" maxlength="7" hidden>
+    <button>Sign In</button>
+    <p id="msg" role="alert" hidden></p>
+  </form>
+  <details>
+    <summary>Forgot the password?</summary>
+    <p>It is set on the server: <code>DESKROOM_PASSWORD</code>, or the file <code>~/.config/deskroom/password</code>. With Docker: <code>docker exec deskroom cat /config/.config/deskroom/password</code></p>
+  </details>
+</main>
+</body>
+</html>

@@ -7,6 +7,7 @@ let DESKTOP = '/C/Desktop'; // the folder the desktop shows; the server's choice
 
 async function api(op, params = {}, method = 'GET', body) {
   const r = await fetch(`/api/${op}?${new URLSearchParams(params)}`, { method, body, headers: { 'X-Deskroom': '1' } });
+  if (r.status === 401 && op !== 'logout') signedOut(); // signed out on another device, or unused for a week
   if (!r.ok) throw Object.assign(new Error((await r.text()) || r.statusText), { status: r.status });
   return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
 }

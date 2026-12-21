@@ -246,7 +246,7 @@ function settingsApp(section = 'appearance') {
   w.onclose = () => (settingsWin = null);
   w.body.classList.add('settings');
   const side = w.body.appendChild(mk('nav', 'sidebar')), pane = w.body.appendChild(mk('div', 'pane'));
-  const SECTIONS = { appearance: ['Appearance', '🌓'], dock: ['Desktop & Dock', '🧭'], wallpaper: ['Wallpaper', '🏞️'], about: ['About', 'ℹ️'] };
+  const SECTIONS = { appearance: ['Appearance', '🌓'], dock: ['Desktop & Dock', '🧭'], wallpaper: ['Wallpaper', '🏞️'], security: ['Sign-in & Security', '🔐'], about: ['About', 'ℹ️'] };
   const row = (label, control, hint) => { const r = mk('div', 'set-row'); r.append(mk('span', '', label), control); if (hint) r.title = hint; return r; };
   const toggle = (val, fn) => { const t = Object.assign(mk('input', 'switch'), { type: 'checkbox', checked: val }); t.onchange = () => fn(t.checked); return t; };
   const select = (opts, val, fn) => { const s = mk('select'); for (const [v, l] of opts) s.append(Object.assign(mk('option', '', l), { value: v, selected: v === val })); s.onchange = () => fn(s.value); return s; };
@@ -271,6 +271,15 @@ function settingsApp(section = 'appearance') {
     } else if (sec === 'wallpaper') {
       const grid = group.appendChild(mk('div', 'wp-grid'));
       for (const [v, l] of Object.entries(WALLPAPERS)) { const b = grid.appendChild(btn('', () => { set('wallpaper', v); w.show(sec); }, 'wp' + (PREFS.wallpaper === v ? ' on' : ''))); b.append(mk('span', 'wp-swatch wp-' + v), mk('span', '', l)); }
+    } else if (sec === 'security') { // set on the server (see the README); shown here so you can check them
+      const f = SYS.features || {}, ro = (SYS.drives || []).filter(d => d.ro);
+      group.append(row('Two-factor sign-in', mk('span', 'hint', f.twoFactor ? 'On' : 'Off'), 'DESKROOM_2FA=1 turns it on'),
+        row('Terminal', mk('span', 'hint', f.terminal === false ? 'Off' : 'On'), 'DESKROOM_TERMINAL=off turns it off'),
+        row('Docker', mk('span', 'hint', { off: 'Off', read: 'View only', full: 'Full control' }[f.docker] || 'Full control'), 'DESKROOM_DOCKER: off, read or full'),
+        row('Read-only drives', mk('span', 'hint', ro.map(d => `${d.label} (${d.id}:)`).join(', ') || 'None'), 'Add :ro to a drive in DESKROOM_DRIVES'));
+      pane.append(mk('p', 'hint', 'These are set where Deskroom runs, with DESKROOM_2FA, DESKROOM_TERMINAL, DESKROOM_DOCKER and DESKROOM_DRIVES.'));
+      pane.appendChild(mk('div', 'set-group')).append(row('This browser', btn('Sign Out', () => signOut(), 'get')),
+        row('Every browser, and every open terminal', btn('Sign Out Everywhere', () => signOut(true), 'get danger')));
     } else {
       const s = SYS;
       for (const [k, val] of [['Name', s.hostname], ['Chip', `${s.cpu?.count}-core ${s.cpu?.model}`], ['Memory', fmtSize(s.totalmem)], ['System', `${s.platform} ${s.release} (${s.arch})`], ['User', s.user], ['Uptime', dur(s.uptime)]]) group.append(row(k, mk('span', 'hint', val)));
@@ -419,14 +428,14 @@ async function iosControlCenter(cc) {
   const round = (glyph, label, fn, on, cls = '') => { const b = btn('', fn, 'ioscc-btn' + (on ? ' on' : '') + (cls ? ' ' + cls : ''), label); b.setAttribute('aria-label', label); b.append(mk('span', '', glyph)); return b; };
   const dark = document.documentElement.dataset.theme === 'dark';
   const conn = mk('div', 'ioscc-mod ioscc-2x2');
-  conn.append(
+  conn.append(...[
     round(dark ? '🌙' : '☀️', dark ? 'Dark Mode: on' : 'Dark Mode: off', () => { PREFS.appearance = dark ? 'light' : 'dark'; savePrefs(); cc.hidden = true; toggleCC(); }, dark),
     round('⌕', 'Search', go(() => toggleSpotlight())),
     round('📁', 'Files', go(() => iosOpen('finder'))),
-    round('>_', 'Terminal', go(() => iosOpen('terminal')), false, 'mono'));
+    SYSAPPS.terminal && round('>_', 'Terminal', go(() => iosOpen('terminal')), false, 'mono')].filter(Boolean));
   const srv = btn('', go(() => aboutServer()), 'ioscc-mod ioscc-2x2 ioscc-server', 'About This Server');
   srv.append(mk('span', 'ioscc-sub', 'Server'), mk('b', 'ioscc-big', '…'), mk('span', 'ioscc-sub', ''));
-  const row = [round('🗒️', 'Notes', go(() => iosOpen('notes'))), round('🐳', 'Docker', go(() => iosOpen('docker'))), round('⚙️', 'Settings', go(() => iosOpen('settings'))), round('🗂️', 'Recent Apps', go(() => appSwitcher()))];
+  const row = [round('🗒️', 'Notes', go(() => iosOpen('notes'))), SYSAPPS.docker && round('🐳', 'Docker', go(() => iosOpen('docker'))), round('⚙️', 'Settings', go(() => iosOpen('settings'))), round('🗂️', 'Recent Apps', go(() => appSwitcher()))].filter(Boolean);
   cc.replaceChildren(conn, srv, ...row.map(b => { b.classList.add('ioscc-1x1'); return b; }));
   cc.hidden = false;
   try {

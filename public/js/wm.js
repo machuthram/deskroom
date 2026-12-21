@@ -557,7 +557,8 @@ const logoMenu = () => [
   { label: 'Settings…', action: () => settingsApp() }, '-',
   { label: 'Overview', shortcut: 'F3', action: () => missionControl() }, { label: 'Apps', shortcut: 'F4', action: () => toggleLaunchpad() }, '-',
   { label: 'Force Quit…', action: forceQuit }, '-',
-  { label: 'Restart Deskroom…', action: async () => (await dlg.confirm('Restart Deskroom?', 'All windows will close; you’ll be asked about unsaved changes first.', { ok: 'Restart' })) && safeReload() },
+  { label: 'Restart Deskroom…', action: async () => (await dlg.confirm('Restart Deskroom?', 'All windows will close; you’ll be asked about unsaved changes first.', { ok: 'Restart' })) && safeReload() }, '-',
+  { label: 'Sign Out', action: () => signOut() },
 ];
 // File/Edit/View/Window/Help for apps that don't have their own (Files adds its own in finder.js)
 const APP_MENUS = {};
@@ -636,8 +637,19 @@ addEventListener('popstate', () => isIOS() && iosBack()); // Android's back butt
 const unsavedWork = () => wins.some(w => w.dirty?.() || w.live?.());
 let leaving = false;
 addEventListener('beforeunload', e => { if (!leaving && unsavedWork()) { e.preventDefault(); e.returnValue = ''; } });
-async function safeReload() { // Deskroom's own reloads ask each window, like quitting apps on a Mac
+async function leave(then, ok = 'End and Reload') { // Deskroom's own reloads and sign-outs ask each window first, like quitting apps on a Mac
   for (const w of wins.filter(x => x.dirty?.())) { focusWin(w); if (!(await w.canClose())) return; }
-  if (wins.some(w => w.live?.()) && !(await dlg.confirm('End your terminal sessions?', 'Programs running in Terminal will stop.', { ok: 'End and Reload', danger: true }))) return;
-  leaving = true; location.reload();
+  if (wins.some(w => w.live?.()) && !(await dlg.confirm('End your terminal sessions?', 'Programs running in Terminal will stop.', { ok, danger: true }))) return;
+  leaving = true; await then();
+}
+const safeReload = () => leave(() => location.reload());
+async function signOut(everywhere) {
+  if (everywhere && !(await dlg.confirm('Sign out everywhere?', 'Every browser signed in to Deskroom is signed out and every open terminal closes. If someone else may know your password, change it too.', { ok: 'Sign Out Everywhere', danger: true }))) return;
+  leave(async () => { await api('logout', everywhere ? { all: 1 } : {}, 'POST').catch(() => {}); location.assign('/login.html'); }, 'End and Sign Out');
+}
+let toldSignedOut = false;
+async function signedOut() { // asked once; leaving the page still warns about unsaved documents
+  if (toldSignedOut || leaving) return;
+  toldSignedOut = true;
+  if (await dlg.confirm('You were signed out', 'Sign in again to go on working.', { ok: 'Sign In' })) location.assign('/login.html');
 }

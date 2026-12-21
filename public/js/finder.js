@@ -143,7 +143,7 @@ function itemEl(it, v) {
   const p = it.drive ? '/' + it.name : itemPath(it, v), k = it.drive ? 'drive' : kind(it), e = mk('div', 'item');
   e._it = it;
   if (!it.drive) e.dataset.path = p;
-  e.title = it.drive ? `${it.drive.label} (${it.name}:) — ${fmtSize(it.drive.free)} available of ${fmtSize(it.drive.total)}` : it.name;
+  e.title = it.drive ? `${it.drive.label} (${it.name}:) — ${it.drive.ro ? 'read-only, ' : ''}${fmtSize(it.drive.free)} available of ${fmtSize(it.drive.total)}` : it.name;
   if (CLIP?.mode === 'cut' && CLIP.paths.includes(p)) e.classList.add('cut');
   const ic = mk('div', 'item-icon');
   if (it.drive) ic.append(driveIcon());
@@ -153,8 +153,8 @@ function itemEl(it, v) {
   if (k === 'link') readLink(p).then(l => { it.link = l; if (l) siteIcon(ic, l.url); }); // kept so a tap can open a tab straight away
   const name = mk('div', 'item-name', it.drive ? `${it.drive.label} (${it.name}:)` : k === 'link' ? it.name.replace(/\.url$/i, '') : it.name);
   e.append(ic, name);
-  if (v.view === 'list') e.append(mk('div', 'col-date', it.drive || !it.mtime ? '--' : fmtDate(it.mtime)), mk('div', 'col-size', it.dir || it.drive ? '--' : fmtSize(it.size)), mk('div', 'col-kind', it.drive ? 'Volume' : kindName(it)));
-  else if (it.drive) { const bar = e.appendChild(mk('div', 'meter')); bar.appendChild(mk('div')).style.width = (it.drive.total ? (1 - it.drive.free / it.drive.total) * 100 : 0) + '%'; e.append(mk('small', 'drive-free', `${fmtSize(it.drive.free)} available`)); }
+  if (v.view === 'list') e.append(mk('div', 'col-date', it.drive || !it.mtime ? '--' : fmtDate(it.mtime)), mk('div', 'col-size', it.dir || it.drive ? '--' : fmtSize(it.size)), mk('div', 'col-kind', it.drive ? (it.drive.ro ? 'Read-only volume' : 'Volume') : kindName(it)));
+  else if (it.drive) { const bar = e.appendChild(mk('div', 'meter')); bar.appendChild(mk('div')).style.width = (it.drive.total ? (1 - it.drive.free / it.drive.total) * 100 : 0) + '%'; e.append(mk('small', 'drive-free', `${it.drive.ro ? 'Read-only, ' : ''}${fmtSize(it.drive.free)} available`)); }
   const openIt = () => (it.drive || (it.dir && v.inWindow && v.dir !== '/Trash') ? (v.inWindow ? v.go(p) : finder(p)) : openItem(p, it));
   itemBehaviour(e, v, openIt, ev => showMenu(it.drive ? [{ label: 'Open', action: openIt }, { label: 'Open in New Window', action: () => finder(p) }, '-', { label: 'Get Info', shortcut: '⌘I', action: () => getInfo(p, it) }] : itemMenu(p, it, v, openIt), ev));
   if (!it.drive && v.dir !== '/Trash') {
@@ -200,7 +200,7 @@ function itemMenu(p, it, v, openIt) {
     it.dir && { label: 'Paste Into Folder', disabled: !CLIP, action: () => paste(p) },
     '-',
     !it.dir && { label: 'Download to This Device', action: () => (location.href = fileUrl(p, 1)) },
-    it.dir && { label: 'New Terminal at Folder', action: () => terminalApp(p) },
+    it.dir && SYSAPPS.terminal && { label: 'New Terminal at Folder', action: () => terminalApp(p) },
   ];
 }
 const bgMenu = v => (v.dir === '/' ? [{ label: 'Get Info', action: aboutServer }] : v.dir === '/Trash' ? [{ label: 'Empty Trash', action: emptyTrash }] : [
@@ -209,7 +209,7 @@ const bgMenu = v => (v.dir === '/' ? [{ label: 'Get Info', action: aboutServer }
   '-',
   { label: 'Get Info', action: () => api('fs/stat', { path: v.dir }).then(st => getInfo(v.dir, { name: base(v.dir), dir: true, mtime: st.mtime, size: 0 }), err) },
   { label: 'Upload Files…', action: () => pickUpload(v.dir) },
-  { label: 'New Terminal at Folder', action: () => terminalApp(v.dir) },
+  SYSAPPS.terminal && { label: 'New Terminal at Folder', action: () => terminalApp(v.dir) },
   '-',
   { label: 'Paste Item', shortcut: '⌘V', disabled: !CLIP, action: () => paste(v.dir) },
   '-',
@@ -489,7 +489,7 @@ APP_MENUS.finder = () => {
   return [
     ['File', [
       { label: 'New Files Window', shortcut: '⌘N', action: () => finder() }, { label: 'New Folder', shortcut: '⇧⌘N', disabled: !v, action: () => newFolder(v) },
-      { label: 'New Terminal at Folder', disabled: !v, action: () => terminalApp(v.dir) }, '-',
+      SYSAPPS.terminal && { label: 'New Terminal at Folder', disabled: !v, action: () => terminalApp(v.dir) }, '-',
       { label: 'Open', shortcut: '⌘O', disabled: sel.length !== 1, action: () => v.container.querySelector('.item.selected')?.ondblclick() },
       { label: 'Close Window', shortcut: '⌘W', disabled: !front, action: () => front?.tryClose() }, '-',
       { label: 'Get Info', shortcut: '⌘I', disabled: !sel.length, action: () => v.selItems().forEach(it => getInfo(itemPath(it, v), it)) },

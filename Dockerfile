@@ -1,5 +1,5 @@
 # Deskroom in a container. The desktop shows the folders you mount under /data; the terminal is a shell inside the container.
-FROM node:22-alpine
+FROM node:24-alpine
 RUN apk add --no-cache python3 bash
 WORKDIR /app
 COPY server.js pty.py ./

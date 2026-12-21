@@ -1,0 +1,37 @@
+# Changes
+
+## 0.2.0 (2026-12-21)
+
+A security release. It answers a review of Deskroom's risks; [Security in the README](README.md#security) says what each change protects against.
+
+Changes you need to know about:
+
+- **Signing in works differently.** Deskroom has its own sign-in page instead of the browser's password box, and asks for the password only, without a user name. Scripts that used Basic auth must now POST `{"password": "…"}` as JSON to `/api/login` with the header `X-Deskroom: 1`, and keep the cookie it returns.
+- **The Docker app is view-only by default.** Set `DESKROOM_DOCKER=full` to start and stop containers from it again.
+- **Passwords must be at least 12 characters.** Deskroom doesn't start with a shorter `DESKROOM_PASSWORD`. Passwords it made itself are long enough.
+
+New:
+
+- A sign-in page with lockout after wrong guesses; sessions that end after 7 days without use (30 days at most); Sign Out; and Sign Out Everywhere, which also closes every open terminal.
+- Two-factor sign-in with an authenticator app (`DESKROOM_2FA=1`).
+- `DESKROOM_TERMINAL=off` and `DESKROOM_MAX_TERMINALS`.
+- `DESKROOM_DOCKER=off|read|full`, and `DOCKER_HOST=tcp://…` to reach Docker through a socket proxy.
+- Read-only drives (`:ro` in `DESKROOM_DRIVES`) and `DESKROOM_READONLY=1`.
+- `DESKROOM_ALLOW`, and a warning at start-up when Deskroom listens beyond your machine without it.
+- A strict Content Security Policy and other security headers.
+- Settings → Sign-in & Security.
+- Weekly image rebuilds, CodeQL code scanning, Dependabot and a security policy ([SECURITY.md](SECURITY.md)).
+
+Changed:
+
+- Opening big folders leaves Deskroom using much less memory: about 150 MB instead of 245 MB after 20 folders of 10,000 files on a server with no memory limit, and 92 MB with the service file's limit.
+- The image is built on Node.js 24.
+
+Fixed:
+
+- Opening a terminal on a server without Python 3 crashed Deskroom.
+- A terminal closed moments after it opened, or Deskroom stopping at that moment, could leave its shell running.
+
+## 0.1.0
+
+The first public version.

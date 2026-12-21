@@ -12,6 +12,8 @@ renderDock();
 (async () => {
   try { SYS = await api('sys'); } catch {}
   if (SYS.desktop) DESKTOP = SYS.desktop;
+  if (SYS.features?.terminal === false) delete SYSAPPS.terminal; // turned off on the server: no app, no menu items
+  if (SYS.features?.docker === 'off') delete SYSAPPS.docker;
   document.title = SYS.hostname || 'Deskroom';
   SRV = await api('server-apps').catch(() => []);
   renderDock();

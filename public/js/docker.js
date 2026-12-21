@@ -3,6 +3,7 @@ let dockerWin = null;
 const STATE_COLOR = { running: '#30d158', exited: '#8e8e93', created: '#8e8e93', paused: '#ffd60a', restarting: '#ff9f0a', removing: '#ff9f0a', dead: '#ff453a' };
 const pct = n => `${n.toFixed(n < 10 ? 2 : 1)}%`;
 const ago = ms => { const s = (Date.now() - ms) / 1000; return s < 3600 ? `${Math.round(s / 60)} minutes ago` : s < 86400 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`; };
+const canControl = () => SYS.features?.docker !== 'read', canShell = () => canControl() && !!SYSAPPS.terminal; // DESKROOM_DOCKER=read: look, don't touch
 const hostFor = ip => (!ip || ip === '0.0.0.0' || ip === '::' ? location.hostname : ip);
 
 function dockerApp(section = 'containers') {
@@ -43,7 +44,7 @@ function dockerApp(section = 'containers') {
     ovAt = Date.now();
     try {
       const o = await api('docker/overview');
-      engine.textContent = `● Engine running · ${o.version}`;
+      engine.textContent = `● Engine running · ${o.version}${canControl() ? '' : ' · view only'}`;
       engine.className = 'dk-engine ok';
       foot.textContent = `${o.running} running · ${o.stopped} stopped · ${o.cpus} CPUs · ${fmtSize(o.mem)} RAM · Disk: images ${fmtSize(o.disk.images)}, volumes ${fmtSize(o.disk.volumes)}, containers ${fmtSize(o.disk.containers)}`;
     } catch (e) { engine.textContent = '● ' + e.message; engine.className = 'dk-engine bad'; }
@@ -75,7 +76,7 @@ function dockerApp(section = 'containers') {
         const up = cs.filter(c => c.state === 'running').length, g = mk('div', 'dk-row dk-group');
         const cpu = cs.reduce((t, c) => t + (stats[c.id]?.cpu || 0), 0), mem = cs.reduce((t, c) => t + (stats[c.id]?.mem || 0), 0);
         g.append(mk('span', 'dk-caret', open[proj] === false ? '▸' : '▾'), mk('b', '', proj), mk('span', 'dk-dim', 'Compose project'), mk('span', 'dk-dim', `${up}/${cs.length} running`), mk('span', '', pct(cpu)), mk('span', '', fmtSize(mem)), mk('span'), mk('span', 'dk-acts'));
-        g.lastChild.append(btn(up ? '■' : '▶', async e => { e.stopPropagation(); if (up && !(await dlg.confirm(`Stop all ${cs.length} containers of “${proj}”?`, 'Anything that uses them will stop working until you start them again.', { ok: 'Stop All', danger: true }))) return; cs.forEach(c => action(c.id, up ? 'stop' : 'start', false)); }, 'dk-act', up ? 'Stop all' : 'Start all'));
+        if (canControl()) g.lastChild.append(btn(up ? '■' : '▶', async e => { e.stopPropagation(); if (up && !(await dlg.confirm(`Stop all ${cs.length} containers of “${proj}”?`, 'Anything that uses them will stop working until you start them again.', { ok: 'Stop All', danger: true }))) return; cs.forEach(c => action(c.id, up ? 'stop' : 'start', false)); }, 'dk-act', up ? 'Stop all' : 'Start all'));
         g.onclick = () => { open[proj] = open[proj] === false; renderContainers(); };
         rows.push(g);
         if (open[proj] === false) continue;
@@ -107,9 +108,10 @@ function dockerApp(section = 'containers') {
     const name = mk('span', 'dk-name');
     name.append(mk('b', '', c.service || c.name), mk('small', '', c.id.slice(0, 12)));
     const acts = mk('span', 'dk-acts'), running = c.state === 'running';
-    acts.append(
+    if (canControl()) acts.append(
       btn(running ? '■' : '▶', e => { e.stopPropagation(); action(c.id, running ? 'stop' : 'start', c.name); }, 'dk-act', running ? 'Stop' : 'Start'),
-      btn('↻', e => { e.stopPropagation(); action(c.id, 'restart', c.name); }, 'dk-act', 'Restart'),
+      btn('↻', e => { e.stopPropagation(); action(c.id, 'restart', c.name); }, 'dk-act', 'Restart'));
+    acts.append(
       btn('⋯', e => { e.stopPropagation(); showMenu(containerMenu(c), e); }, 'dk-act', 'More'),
     );
     r.append(dot, name, mk('span', 'dk-dim dk-ell', c.image), portChips(c.ports), mk('span', '', s ? pct(s.cpu) : '—'), mk('span', '', s ? fmtSize(s.mem) : '—'), mk('span', 'dk-dim dk-ell', c.status), acts);
@@ -121,17 +123,17 @@ function dockerApp(section = 'containers') {
   const containerMenu = c => [
     { label: 'View Details', action: () => { detail = { id: c.id, name: c.name, tab: 'inspect' }; w.show('containers', true); } },
     { label: 'View Logs', action: () => { detail = { id: c.id, name: c.name, tab: 'logs' }; w.show('containers', true); } },
-    { label: 'Open in Terminal', disabled: c.state !== 'running', action: () => terminalApp(null, c.id, c.name) }, '-',
-    c.state === 'running' ? { label: 'Stop', action: () => action(c.id, 'stop', c.name) } : { label: 'Start', action: () => action(c.id, 'start', c.name) },
-    { label: 'Restart', action: () => action(c.id, 'restart', c.name) },
-    c.state === 'paused' ? { label: 'Resume', action: () => action(c.id, 'unpause', c.name) } : { label: 'Pause', disabled: c.state !== 'running', action: () => action(c.id, 'pause', c.name) },
+    canShell() && { label: 'Open in Terminal', disabled: c.state !== 'running', action: () => terminalApp(null, c.id, c.name) }, '-',
+    canControl() && (c.state === 'running' ? { label: 'Stop', action: () => action(c.id, 'stop', c.name) } : { label: 'Start', action: () => action(c.id, 'start', c.name) }),
+    canControl() && { label: 'Restart', action: () => action(c.id, 'restart', c.name) },
+    canControl() && (c.state === 'paused' ? { label: 'Resume', action: () => action(c.id, 'unpause', c.name) } : { label: 'Pause', disabled: c.state !== 'running', action: () => action(c.id, 'pause', c.name) }),
   ];
 
   async function showDetail() {
     const d = detail;
     const head = mk('div', 'dk-detail-head'), tabs = mk('div', 'segmented'), body = mk('div', 'dk-detail');
     head.append(btn('‹ Containers', () => w.show('containers'), 'link'), mk('h2', '', d.name));
-    for (const [k, l] of [['logs', 'Logs'], ['inspect', 'Inspect'], ['stats', 'Stats'], ['term', 'Terminal']]) { const b = tabs.appendChild(btn(l, () => { d.tab = k; w.show('containers', true); })); b.classList.toggle('on', d.tab === k); }
+    for (const [k, l] of [['logs', 'Logs'], ['inspect', 'Inspect'], ['stats', 'Stats'], ...(canShell() ? [['term', 'Terminal']] : [])]) { const b = tabs.appendChild(btn(l, () => { d.tab = k; w.show('containers', true); })); b.classList.toggle('on', d.tab === k); }
     head.append(tabs);
     pane.replaceChildren(head, body);
     let info;
@@ -140,7 +142,7 @@ function dockerApp(section = 'containers') {
     const running = info.state.Running;
     head.append(mk('span', 'dk-dim', `${info.image} · ${info.state.Status}${info.state.Health ? ` (${info.state.Health.Status})` : ''}`));
     const acts = head.appendChild(mk('span', 'dk-acts'));
-    acts.append(btn(running ? 'Stop' : 'Start', () => action(d.id, running ? 'stop' : 'start', d.name), 'get'), btn('Restart', () => action(d.id, 'restart', d.name), 'get'));
+    if (canControl()) acts.append(btn(running ? 'Stop' : 'Start', () => action(d.id, running ? 'stop' : 'start', d.name), 'get'), btn('Restart', () => action(d.id, 'restart', d.name), 'get'));
     if (d.tab === 'logs') {
       const pre = body.appendChild(mk('pre', 'dk-logs', 'Loading…')), follow = Object.assign(mk('input', 'switch'), { type: 'checkbox', checked: d.follow !== false }), bar = mk('div', 'dk-logbar'), lab = mk('label');
       lab.append(follow, ' Follow');
@@ -167,7 +169,7 @@ function dockerApp(section = 'containers') {
       let shown = false;
       const envBox = body.appendChild(mk('div', 'set-group'));
       envBox.append(Object.assign(mk('div', 'dk-sec', 'Environment '), {}), );
-      envBox.firstChild.append(reveal);
+      envBox.firstChild.append(canControl() ? reveal : mk('span', 'dk-dim', '(values hidden in view-only mode)'));
       for (const e of info.env) { const i = e.indexOf('='), r = envBox.appendChild(mk('div', 'set-row')), v = mk('span', 'dk-val', '••••••'); v.dataset.v = e.slice(i + 1); r.append(mk('span', 'dk-dim', e.slice(0, i)), v); } // values can be passwords: hidden until asked
     } else if (d.tab === 'stats') {
       const box = body.appendChild(mk('div', 'dk-stats'));

@@ -700,3 +700,4 @@ body.ios.deskroom-app .window { padding-bottom: 58px; }
 .ios-page { grid-auto-flow: row dense; }
 #desk-widgets { position: absolute; top: 40px; left: 18px; bottom: 96px; z-index: 0; display: grid; grid-template-rows: repeat(auto-fill, 188px); grid-auto-columns: 168px; gap: 14px 16px; grid-auto-flow: column dense; max-width: calc(100vw - 160px); overflow: hidden; }
 body.ios #desk-widgets { display: none; }
+.get.danger { color: #ff3b30; }

@@ -9,6 +9,14 @@ Environment=DESKROOM_DRIVES=C:Home:/home/me
 Environment=PORT=8080
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
+# The limits below cover programs started in Deskroom's terminal too.
+# Node.js sizes its memory to the limit: with this one Deskroom stays near 90 MB, even after big folders.
+MemoryMax=512M
+# Nothing started from Deskroom can gain more rights than this user has, so sudo doesn't work in its terminal.
+# Remove this line if you need sudo there.
+NoNewPrivileges=yes
+# /usr, /boot and /etc stay read-only for Deskroom and its terminal.
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target

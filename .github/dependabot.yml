@@ -1,0 +1,7 @@
+# Proposes updates for the actions the workflows use (they are pinned to exact commits). Deskroom itself has no dependencies.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

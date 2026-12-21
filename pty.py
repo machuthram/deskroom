@@ -1,6 +1,6 @@
 # Deskroom Terminal: runs your login shell on a real pseudo-terminal.
 # stdin/stdout carry the terminal's bytes; fd 3 carries "cols rows" lines when the window is resized.
-import fcntl, os, pty, select, signal, struct, sys, termios
+import fcntl, os, pty, select, signal, struct, sys, termios, time
 
 def size(arg, fallback):  # the server clamps these; never crash on a bad one anyway
     try:
@@ -66,11 +66,18 @@ try:
 except OSError:
     pass
 finally:
-    try:
-        os.killpg(pid, signal.SIGHUP)  # the shell leads its own session; take its jobs with it
-    except ProcessLookupError:
-        pass
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
+    # Hang up: closing our side ends the shell even if it is still starting up (a SIGHUP sent then can miss it,
+    # and the shell would live on without us). Then SIGHUP its session, its jobs too; SIGKILL if that hasn't ended it in 3 s.
+    os.close(fd)
+    for sig in (signal.SIGHUP, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            pass
+        for _ in range(60):
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    sys.exit()
+            except ChildProcessError:
+                sys.exit()
+            time.sleep(0.05)

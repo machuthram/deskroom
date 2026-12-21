@@ -1,31 +1,125 @@
 // Deskroom: a web desktop whose desktop and file explorer are this server's real filesystem.
-// No dependencies. Run: DESKROOM_PASSWORD=secret node server.js
+// No dependencies. Run: node server.js (the first start makes a password; see the README).
 const http = require('http'), fs = require('fs'), fsp = fs.promises, path = require('path'), os = require('os'), crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { execFile, spawn } = require('child_process');
+const net = require('net');
 
-// Drives, shown as "This PC": DESKROOM_DRIVES="C:Home:/home/me,D:Data:/srv/data" (letter:label:path).
-// Client paths look like /D/Documents/x.txt; "/" is This PC, which lists the drives.
+// Drives, shown as "This PC": DESKROOM_DRIVES="C:Home:/home/me,D:Photos:/srv/photos:ro" (letter:label:path, ":ro" = read-only).
+// Client paths look like /D/Documents/x.txt; "/" is This PC, which lists the drives. DESKROOM_READONLY=1 makes every drive read-only.
+const on = (v, def) => (v == null || v === '' ? def : !/^(0|off|false|no)$/i.test(v));
+const ALL_RO = on(process.env.DESKROOM_READONLY, false);
 const DRIVES = (process.env.DESKROOM_DRIVES || `C:System:${process.env.DESKROOM_ROOT || os.homedir()}`).split(',').map(spec => {
   const [id, label, ...rest] = spec.trim().split(':');
+  const ro = ALL_RO || (rest.length > 1 && rest.at(-1) === 'ro' && !!rest.pop());
   if (!/^[A-Z]$/.test(id) || !rest.length) throw new Error(`bad DESKROOM_DRIVES entry: ${spec}`);
   const root = fs.realpathSync(rest.join(':'));
-  let trash = path.join(root, '.deskroom-trash'); // one per drive, so deleting never copies data onto another disk
-  try { fs.mkdirSync(trash, { recursive: true }); trash = fs.realpathSync(trash); } catch { trash = null; } // not writable: no deleting there
-  return { id, label, root, trash };
+  let trash = ro ? null : path.join(root, '.deskroom-trash'); // one per drive, so deleting never copies data onto another disk
+  if (trash) try { fs.mkdirSync(trash, { recursive: true }); trash = fs.realpathSync(trash); } catch { trash = null; } // not writable: no deleting there
+  return { id, label, root, trash, ro };
 });
+// A change to a real path: the drive whose folder is nearest decides, so a read-only drive inside another drive's folder
+// can't be changed through that drive either (and a writable drive inside a read-only one stays writable).
+const writable = f => { const d = DRIVES.filter(d => inside(f, d.root)).sort((a, b) => b.root.length - a.root.length)[0]; if (d?.ro) throw fail(403, `${d.label} (${d.id}:) is read-only.`); return f; };
 const DESKTOP = process.env.DESKROOM_DESKTOP || `/${DRIVES[0].id}/Desktop`;
 const driveFor = p => DRIVES.find(d => d.id === /^\/([^/]*)/.exec(path.posix.normalize('/' + (p || '')))[1]);
 const usage = root => fsp.statfs(root).then(s => ({ total: s.blocks * s.bsize, free: s.bavail * s.bsize }), () => ({ total: 0, free: 0 }));
 const HOST = process.env.HOST || '127.0.0.1', PORT = +(process.env.PORT || 8080);
-// no DESKROOM_PASSWORD: the first start makes one and keeps it (readable only by you), so it survives restarts
-const PASS_FILE = path.join(os.homedir(), '.config', 'deskroom', 'password');
-const PASS = process.env.DESKROOM_PASSWORD || (() => {
-  try { return fs.readFileSync(PASS_FILE, 'utf8').trim(); } catch {}
-  const p = crypto.randomBytes(12).toString('base64url');
-  fs.mkdirSync(path.dirname(PASS_FILE), { recursive: true, mode: 0o700 }); fs.writeFileSync(PASS_FILE, p + '\n', { mode: 0o600, flag: 'wx' });
-  return p;
-})();
+// What the risky parts may do. Terminal: on|off. Docker: off | read (look, no changes, environment values hidden) | full (start/stop, shells in containers).
+const TERMINAL = on(process.env.DESKROOM_TERMINAL, true);
+const MAX_TERMS = Math.max(1, +process.env.DESKROOM_MAX_TERMINALS || 4);
+const DOCKER_MODE = (process.env.DESKROOM_DOCKER || 'read').toLowerCase();
+if (!['off', 'read', 'full'].includes(DOCKER_MODE)) throw new Error('DESKROOM_DOCKER must be off, read or full');
+
+// Only these addresses may connect at all (IPs or ranges, e.g. "127.0.0.1,100.64.0.0/10"); empty = anyone who can reach the port.
+const ALLOW = (process.env.DESKROOM_ALLOW || '').split(',').map(x => x.trim()).filter(Boolean);
+const allowList = new net.BlockList();
+for (const a of ALLOW) {
+  const [ip, bits] = a.split('/'), type = net.isIPv6(ip) ? 'ipv6' : net.isIPv4(ip) ? 'ipv4' : null;
+  if (!type || (bits != null && !(+bits >= 0 && +bits <= (type === 'ipv4' ? 32 : 128)))) throw new Error(`bad DESKROOM_ALLOW entry: ${a}`);
+  bits == null ? allowList.addAddress(ip, type) : allowList.addSubnet(ip, +bits, type);
+}
+const clientIp = req => { const a = req.socket.remoteAddress || ''; return /^::ffff:\d+\.\d+\.\d+\.\d+$/.test(a) ? a.slice(7) : a; };
+const allowed = req => !ALLOW.length || (ip => allowList.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4'))(clientIp(req));
+
+// The password: DESKROOM_PASSWORD (12+ characters), or one made on the first start and kept in a file only you can read.
+const CONF = path.join(os.homedir(), '.config', 'deskroom');
+const keep = (name, make) => { // read a secret file, or create it once (0600)
+  const f = path.join(CONF, name);
+  try { return fs.readFileSync(f, 'utf8'); } catch {}
+  fs.mkdirSync(CONF, { recursive: true, mode: 0o700 }); const v = make(); fs.writeFileSync(f, v, { mode: 0o600, flag: 'wx' });
+  return v;
+};
+const PASS_FILE = path.join(CONF, 'password');
+const PASS = process.env.DESKROOM_PASSWORD || keep('password', () => crypto.randomBytes(15).toString('base64url') + '\n').trim();
+if (PASS.length < 12) throw new Error('DESKROOM_PASSWORD must be at least 12 characters');
+// Two-factor sign-in (DESKROOM_2FA=1): a 6-digit code from any authenticator app (TOTP, RFC 6238). The key is made on the first start.
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const toB32 = buf => [...buf].map(b => b.toString(2).padStart(8, '0')).join('').match(/.{1,5}/g).map(x => B32[parseInt(x.padEnd(5, '0'), 2)]).join('');
+const fromB32 = s => { const bits = [...s.toUpperCase().replace(/[^A-Z2-7]/g, '')].map(c => B32.indexOf(c).toString(2).padStart(5, '0')).join(''); return Buffer.from(bits.match(/.{8}/g)?.map(x => parseInt(x, 2)) || []); };
+const totp = (key, step) => { const c = Buffer.alloc(8); c.writeBigUInt64BE(BigInt(step)); const h = crypto.createHmac('sha1', key).update(c).digest(), o = h[19] & 15; return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0'); };
+const TWO_FA = on(process.env.DESKROOM_2FA, false);
+const TOTP_FILE = path.join(CONF, '2fa');
+const TOTP_KEY = TWO_FA && fromB32(keep('2fa', () => { const k = toB32(crypto.randomBytes(20)); return `${k}\notpauth://totp/Deskroom:${encodeURIComponent(os.hostname())}?secret=${k}&issuer=Deskroom\n`; }).split('\n')[0]);
+if (TWO_FA && TOTP_KEY.length < 16) throw new Error(`The two-factor key in ${TOTP_FILE} is damaged. Delete that file and start Deskroom again to make a new key.`); // an empty key's codes are anyone's
+let lastStep = 0; // a code works once
+function codeOk(code) {
+  if (!/^\d{6}$/.test(code || '')) return false;
+  const now = Math.floor(Date.now() / 30000);
+  for (const s of [now - 1, now, now + 1]) if (s > lastStep && crypto.timingSafeEqual(Buffer.from(totp(TOTP_KEY, s)), Buffer.from(code))) { lastStep = s; return true; }
+  return false;
+}
+const digest = x => crypto.createHash('sha256').update(String(x)).digest();
+// Wrong guesses: 5 from one address lock it out for 15 minutes; 30 from anywhere lock every sign-in for 15 minutes (a restart clears it).
+const FAILS = new Map(); let failTimes = [];
+const LOCK_MS = 15 * 60000;
+function lockedFor(ip) {
+  const now = Date.now(); failTimes = failTimes.filter(t => now - t < LOCK_MS);
+  return Math.max(failTimes.length >= 30 ? failTimes[0] + LOCK_MS - now : 0, (FAILS.get(ip)?.until || 0) - now);
+}
+function failed(ip) {
+  const f = FAILS.get(ip) || { n: 0, until: 0 }; failTimes.push(Date.now());
+  if (++f.n >= 5) { f.n = 0; f.until = Date.now() + LOCK_MS; }
+  if (FAILS.size > 10000) FAILS.clear(); // shortcut: forgets old addresses wholesale; the global limit still holds
+  FAILS.set(ip, f);
+}
+// Sessions: a random token in an HttpOnly cookie. The server keeps only its hash (also in a file, so a restart keeps you signed in):
+// a stolen sessions file signs nobody in. 7 days without use or 30 days in all, then sign in again.
+const SESS_FILE = path.join(CONF, 'sessions.json'), IDLE_MS = 7 * 864e5, MAX_MS = 30 * 864e5;
+const SESSIONS = new Map((() => { try { return JSON.parse(fs.readFileSync(SESS_FILE, 'utf8')); } catch { return []; } })());
+const saveSessions = () => { try { fs.mkdirSync(CONF, { recursive: true, mode: 0o700 }); fs.writeFileSync(SESS_FILE + '.tmp', JSON.stringify([...SESSIONS]), { mode: 0o600 }); fs.renameSync(SESS_FILE + '.tmp', SESS_FILE); } catch {} }; // read-only home: sessions live in memory only
+const tokenOf = req => /(?:^|;\s*)dr_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+function session(req) {
+  const t = tokenOf(req); if (!t) return null;
+  const k = digest(t).toString('hex'), s = SESSIONS.get(k), now = Date.now();
+  if (!s || now - s.used > IDLE_MS || now - s.born > MAX_MS) { if (s) { SESSIONS.delete(k); saveSessions(); } return null; }
+  if (now - s.used > 36e5) { s.used = now; saveSessions(); } // last use is kept to the hour: no disk write per request
+  return k;
+}
+const https = req => !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
+const cookie = (req, value, maxAge) => `dr_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${https(req) ? '; Secure' : ''}`;
+async function signIn(req, res) {
+  const ip = clientIp(req), locked = () => { const wait = lockedFor(ip); if (wait > 0) throw fail(429, `Too many wrong tries. Try again in ${Math.ceil(wait / 60000)} minutes.`); };
+  locked();
+  let b; try { b = JSON.parse((await readBody(req, 4096)).toString()); } catch { throw fail(400, 'bad request'); }
+  locked(); // again: guesses sent all at once must not slip past the lock while their bodies arrive (from here to failed() nothing waits)
+  const passOk = crypto.timingSafeEqual(digest(b?.password ?? ''), digest(PASS)); // equal-length hashes: the time taken says nothing about the password
+  if (!passOk || (TWO_FA && !codeOk(String(b?.code ?? '')))) {
+    failed(ip); await new Promise(r => setTimeout(r, 700)); // slows guessing down
+    throw fail(401, TWO_FA ? 'Wrong password or code.' : 'Wrong password.');
+  }
+  FAILS.delete(ip);
+  const t = crypto.randomBytes(32).toString('base64url'), now = Date.now();
+  for (const [k, s] of SESSIONS) if (now - s.used > IDLE_MS || now - s.born > MAX_MS) SESSIONS.delete(k); // expired ones are forgotten
+  SESSIONS.set(digest(t).toString('hex'), { born: now, used: now }); saveSessions();
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': cookie(req, t, MAX_MS / 1000) });
+  res.end('{"ok":true}');
+}
+const readBody = async (req, max) => { const parts = []; let n = 0; for await (const c of req) { if ((n += c.length) > max) throw fail(413, 'That is too long.'); parts.push(c); } return Buffer.concat(parts); };
+// Browser protection for Deskroom's own pages: scripts only from Deskroom itself, never inside other sites, no sniffing.
+const csp = req => { const host = String(req.headers.host || '').replace(/[^\w.:[\]-]/g, '');
+  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; frame-src 'self' https: http:; connect-src 'self' ws://${host} wss://${host}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`; };
+const PUBLIC = new Set(['/login.html', '/login.js', '/style.css', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']); // what the sign-in page needs
 const PUB = path.join(__dirname, 'public');
 
 const MIME = { apk: 'application/vnd.android.package-archive', html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml', ico: 'image/x-icon', bmp: 'image/bmp', wasm: 'application/wasm', webmanifest: 'application/manifest+json', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', pdf: 'application/pdf', otf: 'font/otf', ttf: 'font/ttf', woff: 'font/woff', woff2: 'font/woff2', json: 'application/json', mjs: 'text/javascript', txt: 'text/plain; charset=utf-8' };
@@ -50,13 +144,6 @@ async function resolve(p, mode = 'follow') {
   }
   if (!inside(real, d.root)) throw fail(403, 'outside the drive');
   return real;
-}
-
-function authed(req) {
-  const [type, b64] = (req.headers.authorization || '').split(' ');
-  if (type !== 'Basic' || !b64) return false;
-  const a = Buffer.from(Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':')), b = Buffer.from(PASS);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 const json = (res, data) => { // big replies (a 10,000-file folder is ~700 KB) go gzipped: ~10× less to send to a phone
@@ -152,20 +239,23 @@ function search(q, limit = 40, budgetMs = 900) {
   });
 }
 
-/* ---------- Docker: the engine's own API on its Unix socket (the service runs in the docker group) ---------- */
+/* ---------- Docker: the engine's own API, on its Unix socket or over TCP (DOCKER_HOST=tcp://socket-proxy:2375) ---------- */
+// The socket gives full control of the host. A socket proxy that allows only reads keeps that out of reach even if Deskroom itself is broken into.
 const DOCKER_SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
+const DOCKER_TCP = /^tcp:\/\/([^/]+):(\d+)\/?$/.exec(process.env.DOCKER_HOST || '');
 function docker(method, p, raw, timeout = 20000, body) {
   return new Promise((ok, no) => {
-    const r = http.request({ socketPath: DOCKER_SOCK, path: p, method, headers: { Host: 'docker', ...(body && { 'Content-Type': 'application/json' }) } }, res => {
+    const r = http.request({ ...(DOCKER_TCP ? { host: DOCKER_TCP[1], port: +DOCKER_TCP[2] } : { socketPath: DOCKER_SOCK }), path: p, method, headers: { Host: 'docker', ...(body && { 'Content-Type': 'application/json' }) } }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
         const buf = Buffer.concat(chunks);
+        if (res.statusCode === 403) return no(fail(403, 'Docker (or its socket proxy) doesn’t allow that.'));
         if (res.statusCode >= 400) { let m = buf.toString(); try { m = JSON.parse(m).message; } catch {} return no(fail(res.statusCode === 404 ? 404 : 502, m)); }
         ok(raw ? buf : buf.length ? JSON.parse(buf) : null);
       });
     });
-    r.on('error', e => no(fail(503, e.code === 'EACCES' ? 'Deskroom isn’t allowed to talk to Docker' : e.code === 'ENOENT' ? 'Docker isn’t running' : e.message)));
+    r.on('error', e => no(fail(503, e.code === 'EACCES' ? 'Deskroom isn’t allowed to talk to Docker' : e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'Docker isn’t running, or Deskroom can’t reach it' : e.message)));
     r.setTimeout(timeout, () => r.destroy(new Error('Docker didn’t answer')));
     r.end(body ? JSON.stringify(body) : undefined);
   });
@@ -204,7 +294,7 @@ const run = (cmd, args, timeout = 30000) => new Promise((ok, no) => execFile(cmd
 const SERVER_APPS = path.join(__dirname, 'server-apps.json'); // your own services, as links: [{ id, name, icon, url }]
 
 /* ---------- Terminal: pty.py behind a WebSocket ---------- */
-// A WebSocket can't carry the page's Basic auth, so the page first fetches a one-time ticket (same-origin only).
+// The page first fetches a one-time ticket (a same-origin API call); the WebSocket then needs the ticket and the sign-in cookie.
 const tickets = new Map();
 function wsFrame(data, op = 2) {
   const n = data.length;
@@ -232,16 +322,20 @@ function wsRead(socket, onMessage, onClose) { // client frames are masked; ping 
     }
   });
 }
-function terminal(socket, { cwd, cols, rows, container }) {
+const TERMS = new Set(); // open terminals, so Sign Out can close the ones its session opened
+function terminal(socket, { cwd, cols, rows, container, sid }) {
   // the shell must not inherit Deskroom's own settings (its password among them)
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|LANGUAGE|TZ|LC_\w+|XDG_RUNTIME_DIR)$/.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|LANGUAGE|TZ|LC_\w+|XDG_RUNTIME_DIR|DOCKER_HOST)$/.test(k)));
   if (cwd) env.DESKROOM_TERM_CWD = cwd;
   if (container) env.DESKROOM_TERM_CMD = `exec docker exec -it ${container} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`; // full hex id, checked
   const p = spawn('python3', ['-I', path.join(__dirname, 'pty.py'), String(cols), String(rows)], { env, stdio: ['pipe', 'pipe', 'inherit', 'pipe'] });
   const send = b => !socket.destroyed && socket.write(b);
   p.stdout.on('data', d => { if (!send(wsFrame(d)) && !socket.destroyed) p.stdout.pause(); });
   socket.on('drain', () => p.stdout.resume());
-  p.on('exit', () => { send(wsFrame(Buffer.alloc(0), 8)); socket.end(); });
+  const me = { sid, close: () => socket.destroy() };
+  TERMS.add(me);
+  p.on('error', () => { TERMS.delete(me); socket.destroy(); }); // python3 missing: this terminal fails, the server stays up
+  p.on('exit', () => { TERMS.delete(me); send(wsFrame(Buffer.alloc(0), 8)); socket.end(); });
   let stopped = false;
   const stop = () => { // EOF makes pty.py hang up the shell and its jobs; force it if that stalls
     if (stopped) return;
@@ -260,7 +354,17 @@ function terminal(socket, { cwd, cols, rows, container }) {
 async function api(req, res, u) {
   const q = k => u.searchParams.get(k);
   const want = m => { if (req.method !== m) throw fail(405, `use ${m}`); };
+  if (u.pathname.startsWith('/api/docker/') && DOCKER_MODE === 'off') throw fail(403, 'The Docker app is turned off on this server (DESKROOM_DOCKER).');
   switch (u.pathname) {
+    case '/api/logout': { // this device, or every device (?all=1)
+      want('POST');
+      const all = q('all') === '1', sid = session(req);
+      if (all) SESSIONS.clear(); else SESSIONS.delete(sid);
+      saveSessions();
+      for (const t of TERMS) if (all || t.sid === sid) t.close(); // a stolen session loses its open shells too
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': cookie(req, '', 0) });
+      return res.end('{"ok":true}');
+    }
     case '/api/fs/readdir': {
       if (q('path') === '/Trash') // every drive's trash in one list, under the names things had before
         return json(res, (await Promise.all(DRIVES.filter(d => d.trash).map(async d => {
@@ -271,18 +375,21 @@ async function api(req, res, u) {
           }));
         }))).flat());
       if (path.posix.normalize('/' + (q('path') || '')) === '/') // This PC
-        return json(res, await Promise.all(DRIVES.map(async d => ({ name: d.id, dir: true, size: 0, mtime: 0, drive: { label: d.label, ...(await usage(d.root)) } }))));
+        return json(res, await Promise.all(DRIVES.map(async d => ({ name: d.id, dir: true, size: 0, mtime: 0, drive: { label: d.label, ro: d.ro, ...(await usage(d.root)) } }))));
       const dir = await resolve(q('path')), dd = driveFor(q('path'));
       if (dd.trash && dir === dd.trash) throw fail(400, 'open the Trash from the Dock or the sidebar');
       const ents = (await fsp.readdir(dir, { withFileTypes: true })).filter(e => !(dd.trash && path.join(dir, e.name) === dd.trash) && !e.name.includes('.deskroom-part-'));
-      return json(res, await Promise.all(ents.map(async e => {
+      const each = async e => {
         const full = path.join(dir, e.name), st = await fsp.stat(full).catch(() => null); // broken symlinks still list
         const isDir = st ? st.isDirectory() : e.isDirectory();
         // folders we can't open (docker, lost+found…) are treated like hidden files
         const locked = (isDir && (await fsp.access(full, fs.constants.R_OK | fs.constants.X_OK).then(() => false, () => true)))
           || (e.isSymbolicLink() && st && !inside(await fsp.realpath(full).catch(() => ''), dd.root)); // a link out of the drive can't be opened: hidden like locked folders
         return { name: e.name, dir: isDir, size: st?.size ?? 0, mtime: st?.mtimeMs ?? 0, ...(locked && { locked }) };
-      })));
+      };
+      const list = []; // 256 at a time: all 10,000 of a big folder at once left Deskroom holding ~90 MB more, for good (measured)
+      for (let i = 0; i < ents.length; i += 256) list.push(...(await Promise.all(ents.slice(i, i + 256).map(each))));
+      return json(res, list);
     }
     case '/api/fs/stat': {
       const st = await fsp.stat(await resolve(q('path')));
@@ -312,7 +419,7 @@ async function api(req, res, u) {
     }
     case '/api/fs/write': { // body = file bytes; refuses to clobber unless overwrite=1
       want('PUT');
-      const f = await resolve(q('path'), 'create'), over = q('overwrite') === '1', d = driveFor(q('path'));
+      const f = writable(await resolve(q('path'), 'create')), over = q('overwrite') === '1', d = driveFor(q('path'));
       if (d.trash && inside(f, d.trash)) throw fail(400, 'use Move to Trash for the Trash');
       const old = await fsp.stat(f).catch(() => null);
       if (old && !over) throw fail(409, 'already exists');
@@ -326,14 +433,14 @@ async function api(req, res, u) {
     }
     case '/api/fs/mkdir': {
       want('POST');
-      const f = await resolve(q('path'), 'create'), d = driveFor(q('path'));
+      const f = writable(await resolve(q('path'), 'create')), d = driveFor(q('path'));
       if (d.trash && inside(f, d.trash)) throw fail(400, 'not inside the Trash');
       await fsp.mkdir(f).catch(async e => { if (!(e.code === 'EEXIST' && q('exist_ok') && (await fsp.stat(f)).isDirectory())) throw e; });
       return json(res, { ok: true });
     }
     case '/api/fs/rename': {
       want('POST');
-      const from = await resolve(q('from'), 'link'), to = await resolve(q('to'), 'create'), df = driveFor(q('from')), dt = driveFor(q('to'));
+      const from = writable(await resolve(q('from'), 'link')), to = writable(await resolve(q('to'), 'create')), df = driveFor(q('from')), dt = driveFor(q('to'));
       if (from === df.root) throw fail(400, 'cannot rename a drive');
       if (dt.trash && inside(to, dt.trash)) throw fail(400, 'Use Move to Trash, or Put Back, for the Trash');
       await mustOwn(from);
@@ -349,7 +456,7 @@ async function api(req, res, u) {
     }
     case '/api/fs/copy': {
       want('POST');
-      const from = await resolve(q('from')), to = await resolve(q('to'), 'create'), dt = driveFor(q('to'));
+      const from = await resolve(q('from')), to = writable(await resolve(q('to'), 'create')), dt = driveFor(q('to'));
       if (dt.trash && inside(to, dt.trash)) throw fail(400, 'not inside the Trash');
       if (inside(to, from)) throw fail(400, "can't copy a folder into itself");
       if (await fsp.lstat(to).then(() => true, () => false)) throw fail(409, 'destination exists');
@@ -358,7 +465,7 @@ async function api(req, res, u) {
     }
     case '/api/fs/delete': { // moves to trash; only items already in the trash are deleted for good
       want('POST');
-      const f = await resolve(q('path'), 'link'), d = driveFor(q('path'));
+      const f = writable(await resolve(q('path'), 'link')), d = driveFor(q('path'));
       if (f === d.root || f === d.trash) throw fail(400, 'cannot delete this folder');
       if (!d.trash) throw fail(400, `drive ${d.id}: has no trash, so Deskroom won't delete there`);
       await mustOwn(f);
@@ -368,14 +475,15 @@ async function api(req, res, u) {
     }
     case '/api/fs/putback': { // Trash → where it was deleted from
       want('POST');
-      const f = await resolve(q('path'), 'link'), d = driveFor(q('path'));
+      const f = writable(await resolve(q('path'), 'link')), d = driveFor(q('path'));
       if (!d.trash || path.dirname(f) !== d.trash) throw fail(400, 'not in the trash');
       const from = trashIndex(d.trash)[path.basename(f)];
       if (!from) throw fail(404, "Deskroom doesn't know where this came from");
       let anc = path.posix.dirname(from), real; const missing = [];
       while (!(real = await resolve(anc).catch(e => { if (e.status === 403) throw e; return null; }))) { missing.unshift(path.posix.basename(anc)); anc = path.posix.dirname(anc); }
+      writable(real); // before making the folders it came from again
       for (const m of missing) { real = path.join(real, m); await fsp.mkdir(real).catch(e => { if (e.code !== 'EEXIST') throw e; }); } // the folder it came from is gone: make it again, like macOS
-      const to = await resolve(from, 'create');
+      const to = writable(await resolve(from, 'create'));
       if (await fsp.lstat(to).then(() => true, () => false)) throw fail(409, `something called "${path.basename(to)}" is already there`);
       try { await fsp.rename(f, to); } catch (e) { if (e.code !== 'EXDEV') throw e; await fsp.cp(f, to, CP); await fsp.rm(f, { recursive: true }); }
       trashIndex(d.trash, idx => delete idx[path.basename(f)]);
@@ -392,10 +500,13 @@ async function api(req, res, u) {
     case '/api/fs/search':
       return json(res, (q('q') || '').trim().length < 2 ? [] : await search(q('q').trim()));
     case '/api/term/ticket': {
+      if (!TERMINAL) throw fail(403, 'The terminal is turned off on this server (DESKROOM_TERMINAL).');
+      if (TERMS.size >= MAX_TERMS) throw fail(429, `${MAX_TERMS} terminals are open already. Close one first.`);
+      if (q('container') && DOCKER_MODE !== 'full') throw fail(403, 'Shells inside containers need DESKROOM_DOCKER=full.');
       const t = crypto.randomBytes(18).toString('base64url');
       let container = null; // a shell inside a running container: only its full id (from Docker itself) reaches the command
       if (q('container')) { const c = await docker('GET', `/containers/${cid(n => q('container'))}/json`); if (!c.State?.Running) throw fail(409, 'that container isn’t running'); container = c.Id; }
-      tickets.set(t, { cwd: q('cwd') ? await resolve(q('cwd')).catch(() => null) : null, cols: Math.max(2, Math.min(500, Math.floor(+q('cols')) || 80)), rows: Math.max(2, Math.min(300, Math.floor(+q('rows')) || 24)), container });
+      tickets.set(t, { cwd: q('cwd') ? await resolve(q('cwd')).catch(() => null) : null, cols: Math.max(2, Math.min(500, Math.floor(+q('cols')) || 80)), rows: Math.max(2, Math.min(300, Math.floor(+q('rows')) || 24)), container, sid: session(req) });
       setTimeout(() => tickets.delete(t), 30000).unref();
       return json(res, { ticket: t });
     }
@@ -413,7 +524,7 @@ async function api(req, res, u) {
     case '/api/docker/inspect': {
       const c = await docker('GET', `/containers/${cid(q)}/json`);
       return json(res, { id: c.Id, name: c.Name.replace(/^\//, ''), image: c.Config.Image, created: c.Created, state: c.State, restart: c.HostConfig.RestartPolicy?.Name || 'no', hostname: c.Config.Hostname,
-        cmd: [...(c.Config.Entrypoint || []), ...(c.Config.Cmd || [])].join(' '), env: c.Config.Env || [], ports: c.NetworkSettings.Ports || {},
+        cmd: [...(c.Config.Entrypoint || []), ...(c.Config.Cmd || [])].join(' '), env: (c.Config.Env || []).map(e => (DOCKER_MODE === 'full' ? e : e.replace(/=.*/s, '=•••'))), ports: c.NetworkSettings.Ports || {},
         mounts: (c.Mounts || []).map(m => ({ type: m.Type, source: m.Source || m.Name, target: m.Destination, rw: m.RW })),
         networks: Object.entries(c.NetworkSettings.Networks || {}).map(([n, v]) => ({ name: n, ip: v.IPAddress })), labels: c.Config.Labels || {} });
     }
@@ -424,6 +535,7 @@ async function api(req, res, u) {
     }
     case '/api/docker/action': { // start, stop, restart, pause, unpause — nothing that deletes
       want('POST');
+      if (DOCKER_MODE !== 'full') throw fail(403, 'Starting and stopping containers needs DESKROOM_DOCKER=full.');
       const op = q('op');
       if (!['start', 'stop', 'restart', 'pause', 'unpause'].includes(op)) throw fail(400, 'unknown action');
       await docker('POST', `/containers/${cid(q)}/${op}${op === 'stop' || op === 'restart' ? '?t=10' : ''}`);
@@ -450,9 +562,9 @@ async function api(req, res, u) {
     // The app reads and writes them through /api/fs/*; this route only adds a bulk read.
     case '/api/notes/list': {
       const d = DRIVES.find(x => x.id === 'D') || DRIVES[0], dir = path.join(d.root, 'Notes'), out = [];
-      await fsp.mkdir(path.join(dir, 'Archive'), { recursive: true });
+      if (!d.ro) await fsp.mkdir(path.join(dir, 'Archive'), { recursive: true });
       for (const [sub, archived] of [['', false], ['Archive', true]]) {
-        for (const e of await fsp.readdir(path.join(dir, sub), { withFileTypes: true })) {
+        for (const e of await fsp.readdir(path.join(dir, sub), { withFileTypes: true }).catch(() => [])) {
           if (!e.isFile() || !/\.(md|txt)$/i.test(e.name) || e.name.startsWith('.')) continue;
           const f = path.join(dir, sub, e.name), st = await fsp.stat(f);
           out.push({ path: `/${d.id}/Notes/${sub ? sub + '/' : ''}${e.name}`, name: e.name, archived, mtime: st.mtimeMs, size: st.size,
@@ -465,12 +577,12 @@ async function api(req, res, u) {
     case '/api/sys': {
       const cpus = os.cpus();
       const drives = await Promise.all(DRIVES.map(async d => ({ id: d.id, label: d.label, path: d.root, ...(await usage(d.root)),
-        trash: d.trash && `/${d.id}/${path.relative(d.root, d.trash).split(path.sep).join('/')}` })));
+        trash: d.trash && `/${d.id}/${path.relative(d.root, d.trash).split(path.sep).join('/')}`, ro: d.ro })));
       return json(res, {
         hostname: os.hostname(), platform: os.platform(), release: os.release(), arch: os.arch(), user: (() => { try { return os.userInfo().username; } catch { return process.env.USER || String(process.getuid()); } })(), // a --user id with no account in a container has no name
         uptime: os.uptime(), loadavg: os.loadavg(), totalmem: os.totalmem(), freemem: os.freemem(),
         cpu: { count: cpus.length, model: cpus[0]?.model || '' },
-        drives, desktop: DESKTOP,
+        drives, desktop: DESKTOP, features: { terminal: TERMINAL, docker: DOCKER_MODE, twoFactor: TWO_FA },
       });
     }
   }
@@ -479,19 +591,25 @@ async function api(req, res, u) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (!authed(req)) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="deskroom"' }); return res.end('login required'); }
+    if (!allowed(req)) { res.writeHead(403); return res.end(); } // not on DESKROOM_ALLOW: no page, no hint
     const u = new URL(req.url, 'http://x');
-    if (u.pathname.startsWith('/api/')) {
-      // a custom header can't be sent cross-site without a CORS preflight we never answer, so this blocks CSRF
-      if (req.headers['x-deskroom'] !== '1' && !(u.pathname === '/api/fs/read' && req.method === 'GET') && !(u.pathname === '/api/fs/thumb' && req.method === 'GET')) throw fail(403, 'missing X-Deskroom header');
-      return await api(req, res, u);
+    res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer');
+    if (https(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    // a custom header can't be sent cross-site without a CORS preflight we never answer, so this blocks CSRF
+    if (u.pathname.startsWith('/api/') && req.headers['x-deskroom'] !== '1' && !(req.method === 'GET' && ['/api/fs/read', '/api/fs/thumb'].includes(u.pathname))) throw fail(403, 'missing X-Deskroom header');
+    if (u.pathname === '/api/login' && req.method === 'POST') return await signIn(req, res);
+    if (u.pathname === '/api/auth') return json(res, { twoFactor: TWO_FA, signedIn: !!session(req) }); // for the sign-in page
+    if (!session(req) && !PUBLIC.has(u.pathname)) {
+      if (u.pathname.startsWith('/api/')) throw fail(401, 'You were signed out. Sign in again to go on.');
+      res.writeHead(302, { Location: '/login.html' }); return res.end();
     }
+    if (u.pathname.startsWith('/api/')) return await api(req, res, u);
     let rel;
     try { rel = path.posix.normalize('/' + decodeURIComponent(u.pathname)).replace(/\/$/, '/index.html'); } catch { throw fail(400, 'bad address'); }
     const f = path.join(PUB, rel);
     const st = await fsp.stat(f);
     if (!st.isFile()) throw fail(404, 'not found');
-    const extra = { 'Cache-Control': 'no-cache', 'Last-Modified': st.mtime.toUTCString(), 'X-Frame-Options': 'SAMEORIGIN' };
+    const extra = { 'Cache-Control': 'no-cache', 'Last-Modified': st.mtime.toUTCString(), 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': csp(req) };
     const ims = Date.parse(req.headers['if-modified-since'] || '');
     if (ims >= Math.floor(st.mtimeMs / 1000) * 1000) { res.writeHead(304, extra); return res.end(); }
     await sendFile(req, res, f, st.size, extra);
@@ -509,6 +627,11 @@ function sendError(res, e) {
 }
 
 server.on('upgrade', (req, socket) => {
+  socket.on('error', () => {}); // a client that hangs up mid-handshake must not take the server down
+  try { upgrade(req, socket); } catch { socket.destroy(); }
+});
+function upgrade(req, socket) {
+  if (!allowed(req) || !session(req) || !TERMINAL || TERMS.size >= MAX_TERMS) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
   const u = new URL(req.url, 'http://x'), id = u.searchParams.get('ticket') || '', t = tickets.get(id);
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '').replace(/:\d+$/, ''), origin = (() => { try { return new URL(req.headers.origin).hostname; } catch { return ''; } })();
   if (req.headers.origin && origin !== host) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); // browsers always send Origin: only Deskroom's own pages
@@ -517,11 +640,11 @@ server.on('upgrade', (req, socket) => {
   const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   terminal(socket, t);
-});
+}
 
 server.requestTimeout = 0; // big uploads over a slow link can take hours; headers still have to arrive within a minute
 server.headersTimeout = 60000;
-module.exports = server;
+module.exports = Object.assign(server, { totp, fromB32 }); // the self-test makes real 2FA codes
 if (require.main === module) {
   server.on('error', e => {
     if (e.code !== 'EADDRINUSE') throw e;
@@ -530,7 +653,11 @@ if (require.main === module) {
   });
   process.on('SIGTERM', () => { server.close(); process.exit(0); });
   server.listen(PORT, HOST, () => {
-    console.log(`Deskroom on http://${HOST}:${PORT}  (drives: ${DRIVES.map(d => `${d.id}: ${d.root}`).join(', ')})`);
-    if (!process.env.DESKROOM_PASSWORD) console.log(`Sign in with any user name and the password in ${PASS_FILE}`);
+    console.log(`Deskroom on http://${HOST}:${server.address().port}  (drives: ${DRIVES.map(d => `${d.id}: ${d.root}`).join(', ')})`);
+    if (!process.env.DESKROOM_PASSWORD) console.log(`Sign in with the password in ${PASS_FILE}`);
+    if (TWO_FA) console.log(`Two-factor sign-in is on: add the key in ${TOTP_FILE} to your authenticator app`);
+    console.log(`Terminal: ${TERMINAL ? 'on' : 'off'}. Docker: ${DOCKER_MODE}.${DRIVES.some(d => d.ro) ? ' Read-only: ' + DRIVES.filter(d => d.ro).map(d => d.id + ':').join(' ') : ''}`);
+    const loopback = /^(127\.|::1$|localhost$)/.test(HOST), container = fs.existsSync('/.dockerenv');
+    if (!loopback && !container && !ALLOW.length) console.warn(`Warning: Deskroom listens on ${HOST}, so anyone who can reach this port sees the sign-in page. Put it behind HTTPS and set DESKROOM_ALLOW.`);
   });
 }
