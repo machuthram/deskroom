@@ -7,7 +7,9 @@ const H = { 'X-Deskroom': '1' };
 
 fetch('/api/auth', { headers: H }).then(r => r.json()).then(a => {
   if (a.signedIn) return location.replace('/');
-  if (a.twoFactor) code.hidden = $('#code-label').hidden = !(code.required = true);
+  if (!a.twoFactor) return;
+  code.hidden = $('#code-label').hidden = $('#key-help').hidden = !(code.required = true);
+  $('summary').textContent = 'Forgot the password, or no code yet?';
 }).catch(() => {});
 
 form.onsubmit = async e => {

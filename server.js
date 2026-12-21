@@ -8,39 +8,52 @@ const net = require('net');
 // Drives, shown as "This PC": DESKROOM_DRIVES="C:Home:/home/me,D:Photos:/srv/photos:ro" (letter:label:path, ":ro" = read-only).
 // Client paths look like /D/Documents/x.txt; "/" is This PC, which lists the drives. DESKROOM_READONLY=1 makes every drive read-only.
 const on = (v, def) => (v == null || v === '' ? def : !/^(0|off|false|no)$/i.test(v));
-const ALL_RO = on(process.env.DESKROOM_READONLY, false);
-const DRIVES = (process.env.DESKROOM_DRIVES || `C:System:${process.env.DESKROOM_ROOT || os.homedir()}`).split(',').map(spec => {
+// DESKROOM_MODE sets what the risky parts may do; the switches below can still change each one.
+// safe (the default): look only, no terminal, no Docker app. standard: change files, one terminal. admin: four terminals, Docker with start and stop.
+const MODES = { safe: { ro: true, terminal: false, terms: 1, docker: 'off' }, standard: { ro: false, terminal: true, terms: 1, docker: 'off' }, admin: { ro: false, terminal: true, terms: 4, docker: 'full' } };
+const MODE = (process.env.DESKROOM_MODE || 'safe').toLowerCase(), PRESET = Object.hasOwn(MODES, MODE) && MODES[MODE];
+if (!PRESET) throw new Error('DESKROOM_MODE must be safe, standard or admin');
+const ALL_RO = on(process.env.DESKROOM_READONLY, PRESET.ro), RO_BY_MODE = ALL_RO && !process.env.DESKROOM_READONLY;
+// No DESKROOM_DRIVES: a folder of its own, ~/Deskroom, rather than your whole home (~/.ssh and your settings stay out of reach).
+const ROOT = process.env.DESKROOM_ROOT || path.join(os.homedir(), 'Deskroom');
+if (!process.env.DESKROOM_DRIVES) fs.mkdirSync(ROOT, { recursive: true });
+const DRIVES = (process.env.DESKROOM_DRIVES || `C:Files:${ROOT}`).split(',').map(spec => {
   const [id, label, ...rest] = spec.trim().split(':');
-  const ro = ALL_RO || (rest.length > 1 && rest.at(-1) === 'ro' && !!rest.pop());
+  const marked = rest.length > 1 && rest.at(-1) === 'ro' && !!rest.pop(), ro = ALL_RO || marked; // ":ro" comes off the path even when every drive is read-only anyway
   if (!/^[A-Z]$/.test(id) || !rest.length) throw new Error(`bad DESKROOM_DRIVES entry: ${spec}`);
   const root = fs.realpathSync(rest.join(':'));
   let trash = ro ? null : path.join(root, '.deskroom-trash'); // one per drive, so deleting never copies data onto another disk
   if (trash) try { fs.mkdirSync(trash, { recursive: true }); trash = fs.realpathSync(trash); } catch { trash = null; } // not writable: no deleting there
-  return { id, label, root, trash, ro };
+  return { id, label, root, trash, ro, byMode: !marked && RO_BY_MODE };
 });
 // A change to a real path: the drive whose folder is nearest decides, so a read-only drive inside another drive's folder
 // can't be changed through that drive either (and a writable drive inside a read-only one stays writable).
-const writable = f => { const d = DRIVES.filter(d => inside(f, d.root)).sort((a, b) => b.root.length - a.root.length)[0]; if (d?.ro) throw fail(403, `${d.label} (${d.id}:) is read-only.`); return f; };
+const writable = f => { const d = DRIVES.filter(d => inside(f, d.root)).sort((a, b) => b.root.length - a.root.length)[0]; if (d?.ro) throw fail(403, `${d.label} (${d.id}:) is read-only.${d.byMode ? ' Deskroom is in safe mode: start it with DESKROOM_MODE=standard to change files.' : ''}`); return f; };
 const DESKTOP = process.env.DESKROOM_DESKTOP || `/${DRIVES[0].id}/Desktop`;
 const driveFor = p => DRIVES.find(d => d.id === /^\/([^/]*)/.exec(path.posix.normalize('/' + (p || '')))[1]);
+{ const d = driveFor(DESKTOP); if (d?.byMode) try { fs.mkdirSync(path.join(d.root, ...path.posix.normalize(DESKTOP).split('/').slice(2)), { recursive: true }); } catch {} } // safe mode: the browser can't make it
 const usage = root => fsp.statfs(root).then(s => ({ total: s.blocks * s.bsize, free: s.bavail * s.bsize }), () => ({ total: 0, free: 0 }));
 const HOST = process.env.HOST || '127.0.0.1', PORT = +(process.env.PORT || 8080);
 // What the risky parts may do. Terminal: on|off. Docker: off | read (look, no changes, environment values hidden) | full (start/stop, shells in containers).
-const TERMINAL = on(process.env.DESKROOM_TERMINAL, true);
-const MAX_TERMS = Math.max(1, +process.env.DESKROOM_MAX_TERMINALS || 4);
-const DOCKER_MODE = (process.env.DESKROOM_DOCKER || 'read').toLowerCase();
+const TERMINAL = on(process.env.DESKROOM_TERMINAL, PRESET.terminal);
+const MAX_TERMS = Math.max(1, +process.env.DESKROOM_MAX_TERMINALS || PRESET.terms);
+const DOCKER_MODE = (process.env.DESKROOM_DOCKER || PRESET.docker).toLowerCase();
 if (!['off', 'read', 'full'].includes(DOCKER_MODE)) throw new Error('DESKROOM_DOCKER must be off, read or full');
 
-// Only these addresses may connect at all (IPs or ranges, e.g. "127.0.0.1,100.64.0.0/10"); empty = anyone who can reach the port.
-const ALLOW = (process.env.DESKROOM_ALLOW || '').split(',').map(x => x.trim()).filter(Boolean);
+// Only these addresses may connect at all: IPs or ranges ("127.0.0.1,100.64.0.0/10"), or "any".
+// Unset: this machine and private networks (home and office networks, Docker's, Tailscale's), never the open internet.
+const PRIVATE = '127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10';
+const ALLOW = process.env.DESKROOM_ALLOW || PRIVATE, ANYONE = /^\s*any\s*$/i.test(ALLOW);
 const allowList = new net.BlockList();
-for (const a of ALLOW) {
+for (const a of ANYONE ? [] : ALLOW.split(',').map(x => x.trim()).filter(Boolean)) {
   const [ip, bits] = a.split('/'), type = net.isIPv6(ip) ? 'ipv6' : net.isIPv4(ip) ? 'ipv4' : null;
   if (!type || (bits != null && !(+bits >= 0 && +bits <= (type === 'ipv4' ? 32 : 128)))) throw new Error(`bad DESKROOM_ALLOW entry: ${a}`);
   bits == null ? allowList.addAddress(ip, type) : allowList.addSubnet(ip, +bits, type);
 }
 const clientIp = req => { const a = req.socket.remoteAddress || ''; return /^::ffff:\d+\.\d+\.\d+\.\d+$/.test(a) ? a.slice(7) : a; };
-const allowed = req => !ALLOW.length || (ip => allowList.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4'))(clientIp(req));
+const allowed = req => ANYONE || (ip => allowList.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4'))(clientIp(req)); // an empty list lets nobody in
+// Activity: a JSON line for each sign-in, change, terminal and Docker action, in Deskroom's output (journalctl -u deskroom, docker logs deskroom)
+const activity = (req, what, more) => console.log(JSON.stringify({ at: new Date().toISOString(), what, ip: clientIp(req), ...more }));
 
 // The password: DESKROOM_PASSWORD (12+ characters), or one made on the first start and kept in a file only you can read.
 const CONF = path.join(os.homedir(), '.config', 'deskroom');
@@ -62,7 +75,7 @@ const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const toB32 = buf => [...buf].map(b => b.toString(2).padStart(8, '0')).join('').match(/.{1,5}/g).map(x => B32[parseInt(x.padEnd(5, '0'), 2)]).join('');
 const fromB32 = s => { const bits = [...s.toUpperCase().replace(/[^A-Z2-7]/g, '')].map(c => B32.indexOf(c).toString(2).padStart(5, '0')).join(''); return Buffer.from(bits.match(/.{8}/g)?.map(x => parseInt(x, 2)) || []); };
 const totp = (key, step) => { const c = Buffer.alloc(8); c.writeBigUInt64BE(BigInt(step)); const h = crypto.createHmac('sha1', key).update(c).digest(), o = h[19] & 15; return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0'); };
-const TWO_FA = on(process.env.DESKROOM_2FA, false);
+const TWO_FA = on(process.env.DESKROOM_2FA, true);
 const TOTP_FILE = path.join(CONF, '2fa');
 const TOTP_KEY = TWO_FA && fromB32(keep('2fa', () => { const k = toB32(crypto.randomBytes(20)); return `${k}\notpauth://totp/Deskroom:${encodeURIComponent(os.hostname())}?secret=${k}&issuer=Deskroom\n`; }).split('\n')[0]);
 if (TWO_FA && TOTP_KEY.length < 16) throw new Error(`The two-factor key in ${TOTP_FILE} is damaged. Delete that file and start Deskroom again to make a new key.`); // an empty key's codes are anyone's
@@ -75,11 +88,12 @@ function codeOk(code) {
 }
 const digest = x => crypto.createHash('sha256').update(String(x)).digest();
 // Wrong guesses: 5 from one address lock it out for 15 minutes; 30 from anywhere lock every sign-in for 15 minutes.
-// Kept in a file too, so a restart doesn't hand out fresh guesses.
+// Browsers that signed in before carry a device cookie, so strangers' guesses can't lock them out (OWASP's "device cookies"):
+// each has 5 wrong tries of its own, then it is a stranger again. All kept in a file too, so a restart doesn't hand out fresh guesses.
 const LOCK_FILE = path.join(CONF, 'lockout.json'), LOCK_MS = 15 * 60000;
-const saved = (() => { try { const j = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')); return { fails: new Map(j.fails), times: j.times.filter(Number.isFinite) }; } catch { return { fails: new Map(), times: [] }; } })();
-const FAILS = saved.fails; let failTimes = saved.times;
-const saveFails = () => { try { fs.writeFileSync(LOCK_FILE + '.tmp', JSON.stringify({ fails: [...FAILS], times: failTimes }), { mode: 0o600 }); fs.renameSync(LOCK_FILE + '.tmp', LOCK_FILE); } catch {} };
+const saved = (() => { try { const j = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')); return { fails: new Map(j.fails), times: j.times.filter(Number.isFinite), devices: new Map(j.devices) }; } catch { return { fails: new Map(), times: [], devices: new Map() }; } })();
+const FAILS = saved.fails, DEVICES = saved.devices; let failTimes = saved.times; // DEVICES: hash of a device cookie → its wrong tries
+const saveFails = () => { try { fs.writeFileSync(LOCK_FILE + '.tmp', JSON.stringify({ fails: [...FAILS], times: failTimes, devices: [...DEVICES] }), { mode: 0o600 }); fs.renameSync(LOCK_FILE + '.tmp', LOCK_FILE); } catch {} };
 function lockedFor(ip) {
   const now = Date.now(); failTimes = failTimes.filter(t => now - t < LOCK_MS);
   return Math.max(failTimes.length >= 30 ? failTimes[0] + LOCK_MS - now : 0, (FAILS.get(ip)?.until || 0) - now);
@@ -95,7 +109,8 @@ function failed(ip) {
 const SESS_FILE = path.join(CONF, 'sessions.json'), IDLE_MS = 7 * 864e5, MAX_MS = 30 * 864e5;
 const SESSIONS = new Map((() => { try { return JSON.parse(fs.readFileSync(SESS_FILE, 'utf8')); } catch { return []; } })());
 const saveSessions = () => { try { fs.mkdirSync(CONF, { recursive: true, mode: 0o700 }); fs.writeFileSync(SESS_FILE + '.tmp', JSON.stringify([...SESSIONS]), { mode: 0o600 }); fs.renameSync(SESS_FILE + '.tmp', SESS_FILE); } catch {} }; // read-only home: sessions live in memory only
-const tokenOf = req => /(?:^|;\s*)dr_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+if (TWO_FA) { for (const [k, s] of SESSIONS) if (!s.tfa) SESSIONS.delete(k); saveSessions(); } // two-factor sign-in turned on: sessions made without a code end
+const tokenOf = (req, name = 'dr_session') => new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43})(?:;|$)`).exec(req.headers.cookie || '')?.[1];
 function session(req) {
   const t = tokenOf(req); if (!t) return null;
   const k = digest(t).toString('hex'), s = SESSIONS.get(k), now = Date.now();
@@ -106,20 +121,30 @@ function session(req) {
 const https = req => !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
 const cookie = (req, value, maxAge) => `dr_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${https(req) ? '; Secure' : ''}`;
 async function signIn(req, res) {
-  const ip = clientIp(req), locked = () => { const wait = lockedFor(ip); if (wait > 0) throw fail(429, `Too many wrong tries. Try again in ${Math.ceil(wait / 60000)} minutes.`); };
+  const ip = clientIp(req), dt = tokenOf(req, 'dr_device'), dev = dt && digest(dt).toString('hex');
+  const locked = () => { const wait = DEVICES.has(dev) ? 0 : lockedFor(ip); if (wait > 0) throw fail(429, `Too many wrong tries. Try again in ${Math.ceil(wait / 60000)} minutes.`); };
   locked();
   let b; try { b = JSON.parse((await readBody(req, 4096)).toString()); } catch { throw fail(400, 'bad request'); }
   locked(); // again: guesses sent all at once must not slip past the lock while their bodies arrive (from here to failed() nothing waits)
   const passOk = crypto.timingSafeEqual(digest(b?.password ?? ''), digest(PASS)); // equal-length hashes: the time taken says nothing about the password
   if (!passOk || (TWO_FA && !codeOk(String(b?.code ?? '')))) {
-    failed(ip); await new Promise(r => setTimeout(r, 700)); // slows guessing down
+    if (!DEVICES.has(dev)) failed(ip);
+    else { const n = DEVICES.get(dev) + 1; if (n >= 5) DEVICES.delete(dev); else DEVICES.set(dev, n); saveFails(); }
+    activity(req, 'sign-in', { ok: false });
+    await new Promise(r => setTimeout(r, 700)); // slows guessing down
     throw fail(401, TWO_FA ? 'Wrong password or code.' : 'Wrong password.');
   }
-  if (FAILS.delete(ip)) saveFails();
+  activity(req, 'sign-in', { ok: true });
+  const known = DEVICES.delete(dev), nd = known ? null : crypto.randomBytes(32).toString('base64url'); // a known browser is put back last: the newest are kept
+  if (!known) FAILS.delete(ip); // a known browser signing in doesn't lift a lock strangers at its address earned
+  DEVICES.set(known ? dev : digest(nd).toString('hex'), 0);
+  for (const k of [...DEVICES.keys()].slice(0, -50)) DEVICES.delete(k); // shortcut: only the 50 browsers that signed in last are known
+  saveFails();
   const t = crypto.randomBytes(32).toString('base64url'), now = Date.now();
   for (const [k, s] of SESSIONS) if (now - s.used > IDLE_MS || now - s.born > MAX_MS) SESSIONS.delete(k); // expired ones are forgotten
-  SESSIONS.set(digest(t).toString('hex'), { born: now, used: now }); saveSessions();
-  res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': cookie(req, t, MAX_MS / 1000) });
+  SESSIONS.set(digest(t).toString('hex'), { born: now, used: now, tfa: TWO_FA }); saveSessions();
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': [cookie(req, t, MAX_MS / 1000),
+    ...(nd ? [`dr_device=${nd}; Path=/api/login; HttpOnly; SameSite=Strict; Max-Age=31536000${https(req) ? '; Secure' : ''}`] : [])] });
   res.end('{"ok":true}');
 }
 const readBody = async (req, max) => { const parts = []; let n = 0; for await (const c of req) { if ((n += c.length) > max) throw fail(413, 'That is too long.'); parts.push(c); } return Buffer.concat(parts); };
@@ -368,7 +393,7 @@ async function api(req, res, u) {
     case '/api/logout': { // this device, or every device (?all=1)
       want('POST');
       const all = q('all') === '1', sid = session(req);
-      if (all) SESSIONS.clear(); else SESSIONS.delete(sid);
+      if (all) { SESSIONS.clear(); DEVICES.clear(); saveFails(); } else SESSIONS.delete(sid); // everywhere: no browser counts as known any more
       saveSessions();
       for (const t of TERMS) if (all || t.sid === sid) t.close(); // a stolen session loses its open shells too
       res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': cookie(req, '', 0) });
@@ -598,16 +623,20 @@ async function api(req, res, u) {
         hostname: os.hostname(), platform: os.platform(), release: os.release(), arch: os.arch(), user: (() => { try { return os.userInfo().username; } catch { return process.env.USER || String(process.getuid()); } })(), // a --user id with no account in a container has no name
         uptime: os.uptime(), loadavg: os.loadavg(), totalmem: os.totalmem(), freemem: os.freemem(),
         cpu: { count: cpus.length, model: cpus[0]?.model || '' },
-        drives, desktop: DESKTOP, features: { terminal: TERMINAL, docker: DOCKER_MODE, twoFactor: TWO_FA },
+        drives, desktop: DESKTOP, features: { mode: MODE, terminal: TERMINAL, docker: DOCKER_MODE, twoFactor: TWO_FA, allow: ANYONE ? 'any' : process.env.DESKROOM_ALLOW ? 'list' : 'private' },
       });
     }
   }
   throw fail(404, 'no such endpoint');
 }
 
+let refusedAt = 0;
 const server = http.createServer(async (req, res) => {
   try {
-    if (!allowed(req)) { res.writeHead(403); return res.end(); } // not on DESKROOM_ALLOW: no page, no hint
+    if (!allowed(req)) { // not on DESKROOM_ALLOW: no page, no hint; the log says why (once a minute at most, so it can't fill the disk)
+      if (Date.now() - refusedAt > 60000) { refusedAt = Date.now(); activity(req, 'refused', { why: 'not on DESKROOM_ALLOW' }); }
+      res.writeHead(403); return res.end();
+    }
     const u = new URL(req.url, 'http://x');
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer');
     if (https(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
@@ -619,7 +648,10 @@ const server = http.createServer(async (req, res) => {
       if (u.pathname.startsWith('/api/')) throw fail(401, 'You were signed out. Sign in again to go on.');
       res.writeHead(302, { Location: '/login.html' }); return res.end();
     }
-    if (u.pathname.startsWith('/api/')) return await api(req, res, u);
+    if (u.pathname.startsWith('/api/')) {
+      if (req.method !== 'GET') res.on('finish', () => activity(req, u.pathname.slice(5), { query: Object.fromEntries(u.searchParams), status: res.statusCode })); // changes and sign-outs
+      return await api(req, res, u);
+    }
     let rel;
     try { rel = path.posix.normalize('/' + decodeURIComponent(u.pathname)).replace(/\/$/, '/index.html'); } catch { throw fail(400, 'bad address'); }
     const f = path.join(PUB, rel);
@@ -653,6 +685,7 @@ function upgrade(req, socket) {
   if (req.headers.origin && origin !== host) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); // browsers always send Origin: only Deskroom's own pages
   if (u.pathname !== '/api/term' || !t || !req.headers['sec-websocket-key']) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
   tickets.delete(id); // one use
+  activity(req, 'terminal', t.container ? { container: t.container.slice(0, 12) } : {});
   const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   terminal(socket, t);
@@ -672,9 +705,10 @@ if (require.main === module) {
     console.log(`Deskroom on http://${HOST}:${server.address().port}  (drives: ${DRIVES.map(d => `${d.id}: ${d.root}`).join(', ')})`);
     if (!process.env.DESKROOM_PASSWORD) console.log(`Sign in with the password in ${PASS_FILE}`);
     if (TWO_FA) console.log(`Two-factor sign-in is on: add the key in ${TOTP_FILE} to your authenticator app`);
-    console.log(`Terminal: ${TERMINAL ? 'on' : 'off'}. Docker: ${DOCKER_MODE}.${DRIVES.some(d => d.ro) ? ' Read-only: ' + DRIVES.filter(d => d.ro).map(d => d.id + ':').join(' ') : ''}`);
+    console.log(`Mode: ${MODE}. Terminal: ${TERMINAL ? 'on' : 'off'}. Docker: ${DOCKER_MODE}.${DRIVES.some(d => d.ro) ? ' Read-only: ' + DRIVES.filter(d => d.ro).map(d => d.id + ':').join(' ') : ''}${MODE === 'safe' ? ' (DESKROOM_MODE=standard lets you change files and opens a terminal)' : ''}`);
+    console.log(`Who can connect: ${ANYONE ? 'anyone who reaches this port' : process.env.DESKROOM_ALLOW ? ALLOW : 'this machine and private networks, such as your home network and Tailscale'} (DESKROOM_ALLOW)`);
     const loopback = /^(127\.|::1$|localhost$)/.test(HOST), container = fs.existsSync('/.dockerenv');
-    const todo = ['Put it behind HTTPS', !ALLOW.length && 'set DESKROOM_ALLOW', !TWO_FA && 'turn on two-factor sign-in (DESKROOM_2FA=1)'].filter(Boolean);
+    const todo = ['Put it behind HTTPS', ANYONE && 'limit who can connect (DESKROOM_ALLOW)', !TWO_FA && 'turn two-factor sign-in back on (DESKROOM_2FA)'].filter(Boolean);
     if (!loopback && !container && todo.length > 1) console.warn(`Warning: Deskroom listens on ${HOST}, so anyone who can reach this port sees the sign-in page. ${todo.slice(0, -1).join(', ')} and ${todo.at(-1)}.`);
   });
 }

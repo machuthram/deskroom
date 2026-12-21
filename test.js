@@ -18,7 +18,9 @@ const dockerApi = (req, res) => {
 };
 const dockSock = path.join(tmp, 'docker.sock'), fakeSock = http.createServer(dockerApi).listen(dockSock), fakeTcp = http.createServer(dockerApi).listen(0, '127.0.0.1');
 const PW = 'correct horse battery';
-Object.assign(process.env, { HOME: tmp, DESKROOM_DRIVES: `C:System:${root},D:Data:${data}`, DESKROOM_DESKTOP: '/D/Desktop', DESKROOM_PASSWORD: PW, DOCKER_SOCK: dockSock });
+// this server: everything on (admin), but Docker view-only and no two-factor codes; the servers further down check the defaults
+Object.assign(process.env, { HOME: tmp, DESKROOM_MODE: 'admin', DESKROOM_DOCKER: 'read', DESKROOM_2FA: 'off', DESKROOM_DRIVES: `C:System:${root},D:Data:${data}`, DESKROOM_DESKTOP: '/D/Desktop', DESKROOM_PASSWORD: PW, DOCKER_SOCK: dockSock });
+const activity = [], log = console.log; console.log = (...a) => activity.push(a.join(' ')); // the server's activity lines, checked below
 const server = require('./server');
 
 // more servers with other settings, as separate processes; requests can come from other loopback addresses (127.0.0.x)
@@ -36,7 +38,7 @@ function start(env) {
 }
 const req = (port, p, { method = 'GET', headers = {}, body, from = '127.0.0.1', cookie } = {}) => new Promise((ok, no) => {
   const r = http.request({ host: '127.0.0.1', port, path: p, method, localAddress: from, headers: { 'x-deskroom': '1', ...(cookie && { cookie }), ...headers } }, res => {
-    let b = ''; res.on('data', d => (b += d)); res.on('end', () => ok({ status: res.statusCode, body: b, cookie: res.headers['set-cookie']?.[0]?.split(';')[0] }));
+    let b = ''; res.on('data', d => (b += d)); res.on('end', () => ok({ status: res.statusCode, body: b, cookie: res.headers['set-cookie']?.[0]?.split(';')[0], device: res.headers['set-cookie']?.[1]?.split(';')[0] }));
   });
   r.on('error', no); r.end(body);
 });
@@ -55,8 +57,10 @@ server.listen(0, '127.0.0.1', async () => {
   assert.equal((await login(server.address().port, 'not the password')).status, 401, 'wrong password');
   const signin = await fetch(base + '/api/login', { method: 'POST', headers: { 'x-deskroom': '1' }, body: JSON.stringify({ password: PW }) });
   assert.equal(signin.status, 200);
-  assert.match(signin.headers.get('set-cookie'), /^dr_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/, 'session cookie: HttpOnly, SameSite, no Secure on plain http');
-  const cookie = signin.headers.get('set-cookie').split(';')[0];
+  const [sessionCookie, deviceCookie] = signin.headers.getSetCookie();
+  assert.match(sessionCookie, /^dr_session=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/, 'session cookie: HttpOnly, SameSite, no Secure on plain http');
+  assert.match(deviceCookie, /^dr_device=[\w-]{43}; Path=\/api\/login; HttpOnly; SameSite=Strict; Max-Age=31536000$/, 'and a device cookie, sent only to the sign-in');
+  const cookie = sessionCookie.split(';')[0], device = deviceCookie.split(';')[0];
   const call = (p, method = 'GET', body, extra = {}) => fetch(base + p, { method, body, headers: { cookie, 'x-deskroom': '1', ...extra } });
   try {
     assert.deepEqual(await (await call('/api/auth')).json(), { twoFactor: false, signedIn: true });
@@ -222,10 +226,18 @@ server.listen(0, '127.0.0.1', async () => {
     fs.writeFileSync(path.join(data, 'Notes/a.md'), '# Hi\n- [ ] x #t'); fs.writeFileSync(path.join(data, 'Notes/Archive/b.md'), 'old');
     const nl2 = (await (await call('/api/notes/list')).json()).notes;
     assert.deepEqual(nl2.filter(n => /^[ab]\.md$/.test(n.name)).map(n => [n.path, n.archived]).sort(), [['/D/Notes/Archive/b.md', true], ['/D/Notes/a.md', false]]);
+    // the activity log: one JSON line per sign-in, change and terminal, saying what, where and from which address
+    const act = activity.map(l => JSON.parse(l));
+    assert.ok(act.some(a => a.what === 'sign-in' && a.ok === false && a.ip === '127.0.0.1'), 'wrong passwords are logged');
+    assert.ok(act.some(a => a.what === 'sign-in' && a.ok === true), 'and sign-ins');
+    assert.ok(act.some(a => a.what === 'fs/write' && a.query.path === '/C/docs/hi.txt' && a.query.overwrite === '1' && a.status === 200), 'and changes');
+    assert.ok(act.some(a => a.what === 'fs/delete' && a.query.path === '/C/two\nlines.txt') && activity.every(l => !l.includes('\n')), 'a line break in a name stays inside its line');
+    assert.ok(act.some(a => a.what === 'terminal'), 'and terminals');
+    assert.ok(!act.some(a => a.what === 'fs/readdir'), 'reading is not logged');
     const sys = await (await call('/api/sys')).json();
     assert.deepEqual(sys.drives.map(d => [d.id, d.trash]), [['C', '/C/.deskroom-trash'], ['D', '/D/.deskroom-trash']]);
     assert.equal(sys.desktop, '/D/Desktop'); assert.ok(sys.hostname && sys.totalmem > 0);
-    assert.deepEqual(sys.features, { terminal: true, docker: 'read', twoFactor: false }, 'safe defaults: Docker is view-only');
+    assert.deepEqual(sys.features, { mode: 'admin', terminal: true, docker: 'read', twoFactor: false, allow: 'private' }, 'each switch can change one part of a mode');
 
     // Docker, view-only (the default): no changes, no shells, no secrets
     assert.deepEqual((await (await call('/api/docker/inspect?id=abc')).json()).env, ['DB_PASSWORD=•••', 'PATH=•••'], 'container settings are hidden (they often hold passwords)');
@@ -244,6 +256,7 @@ server.listen(0, '127.0.0.1', async () => {
     const locked = await login(port, PW);
     assert.equal(locked.status, 429, 'locked out'); assert.match(locked.body, /Try again in 15 minutes/);
     assert.equal((await call('/api/sys')).status, 200, 'an existing session is not locked out');
+    assert.equal((await req(port, '/api/login', { method: 'POST', body: JSON.stringify({ password: PW }), cookie: device })).status, 200, 'a browser that signed in before gets past the lock');
 
     // Sign Out ends one session; Sign Out Everywhere ends all of them and closes their terminals
     const { ticket: t3 } = await (await call('/api/term/ticket')).json();
@@ -253,10 +266,11 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await call('/api/logout?all=1', 'POST')).status, 200);
     await Promise.race([wsClosed, new Promise((_, no) => setTimeout(() => no(new Error('a terminal stayed open after Sign Out Everywhere')), 5000))]);
     assert.equal((await call('/api/sys')).status, 401, 'signed out everywhere');
+    assert.equal((await req(port, '/api/login', { method: 'POST', body: JSON.stringify({ password: PW }), cookie: device })).status, 429, 'and no browser counts as known any more');
 
-    // a second server: two-factor codes, a read-only drive, full Docker control over TCP, one terminal at most
+    // a second server, in admin mode: two-factor codes (on unless turned off), a read-only drive, full Docker control over TCP, one terminal at most
     const homeB = path.join(tmp, 'homeB'), photos = path.join(tmp, 'photos'); fs.mkdirSync(homeB); fs.mkdirSync(photos); fs.writeFileSync(path.join(photos, 'cat.jpg'), 'meow');
-    let b = await start({ HOME: homeB, DESKROOM_2FA: '1', DESKROOM_DOCKER: 'full', DOCKER_HOST: `tcp://127.0.0.1:${fakeTcp.address().port}`, DESKROOM_MAX_TERMINALS: '1', DESKROOM_DRIVES: `C:Home:${homeB},E:Photos:${photos}:ro` });
+    let b = await start({ HOME: homeB, DESKROOM_MODE: 'admin', DESKROOM_ALLOW: 'any', DOCKER_HOST: `tcp://127.0.0.1:${fakeTcp.address().port}`, DESKROOM_MAX_TERMINALS: '1', DESKROOM_DRIVES: `C:Home:${homeB},E:Photos:${photos}:ro` });
     assert.equal(server.totp(Buffer.from('12345678901234567890'), 1), '287082', 'TOTP matches the RFC 6238 test vector');
     const keyFile = path.join(homeB, '.config/deskroom/2fa');
     assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600, 'the 2FA key file is private');
@@ -276,6 +290,7 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await B('/api/fs/read?path=/E/cat.jpg')).body, 'meow', 'a read-only drive still opens');
     assert.deepEqual(fs.readdirSync(photos), ['cat.jpg'], 'nothing was written there, not even a trash folder');
     assert.equal(JSON.parse((await B('/api/sys')).body).drives.find(d => d.id === 'E').ro, true);
+    assert.deepEqual(JSON.parse((await B('/api/sys')).body).features, { mode: 'admin', terminal: true, docker: 'full', twoFactor: true, allow: 'any' });
     assert.deepEqual(JSON.parse((await B('/api/docker/inspect?id=abc')).body).env, ['DB_PASSWORD=hunter2', 'PATH=/usr/bin'], 'full Docker control shows settings');
     assert.equal((await B('/api/docker/action?id=abc&op=stop', { method: 'POST' })).status, 200, 'and stops containers');
     assert.ok(dockerCalls.includes('POST /containers/abc/stop?t=10'), 'over TCP (a socket proxy works)');
@@ -287,7 +302,7 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await B('/api/term/ticket')).status, 429, 'DESKROOM_MAX_TERMINALS caps open terminals');
     wb.close();
     b.kill(); await new Promise(ok => b.on('exit', ok)); kids.length = 0;
-    b = await start({ HOME: homeB, DESKROOM_2FA: '1', DESKROOM_DRIVES: `C:Home:${homeB}` });
+    b = await start({ HOME: homeB, DESKROOM_MODE: 'standard', DESKROOM_DRIVES: `C:Home:${homeB}` });
     assert.equal((await req(b.port, '/api/sys', { cookie: sb.cookie })).status, 200, 'a restart keeps you signed in');
     // here Deskroom's settings lie inside drive C:, as with the service file: a stolen session must not reach the 2FA key or plant a sign-in
     for (const [p, method] of [['/api/fs/read?path=/C/.config/deskroom/2fa'], ['/api/fs/readdir?path=/C/.config/deskroom'], ['/api/fs/write?path=/C/.config/deskroom/sessions.json&overwrite=1', 'PUT'],
@@ -298,16 +313,16 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await req(b.port, '/api/fs/readdir?path=/C/.config', { cookie: sb.cookie })).status, 200, 'the folder around them still opens');
     assert.equal(fs.readFileSync(keyFile, 'utf8').split('\n')[0], key32, 'the key is untouched'); assert.ok(!fs.existsSync(path.join(homeB, 'cfg')), 'and nothing was copied or moved');
 
-    // a third server: terminal and Docker off, only 127.0.0.8–15 may connect
+    // a third server, in safe mode (no terminal, no Docker) but with changes allowed, no two-factor codes, and only 127.0.0.8–15 may connect
     // its drives sit inside each other: C: (read-only) holds D:, and D: holds E: (read-only)
     const homeC = path.join(tmp, 'homeC'), pics = path.join(homeC, 'desk/pics'); fs.mkdirSync(pics, { recursive: true }); fs.writeFileSync(path.join(pics, 'p.jpg'), 'p');
-    const c = await start({ HOME: homeC, DESKROOM_TERMINAL: 'off', DESKROOM_DOCKER: 'off', DESKROOM_ALLOW: '127.0.0.8/29', DESKROOM_DRIVES: `C:Home:${homeC}:ro,D:Desk:${homeC}/desk,E:Pics:${pics}:ro` });
+    const c = await start({ HOME: homeC, DESKROOM_READONLY: '0', DESKROOM_2FA: '0', DESKROOM_ALLOW: '127.0.0.8/29', DESKROOM_DRIVES: `C:Home:${homeC}:ro,D:Desk:${homeC}/desk,E:Pics:${pics}:ro` });
     assert.equal((await req(c.port, '/login.html')).status, 403, 'an address not on DESKROOM_ALLOW gets nothing');
     assert.equal((await req(c.port, '/login.html', { from: '127.0.0.8' })).status, 200, 'an allowed one gets the sign-in page');
     const sc = await login(c.port, PW, undefined, '127.0.0.8');
     assert.equal(sc.status, 200);
     const C = (p, o = {}) => req(c.port, p, { cookie: sc.cookie, from: '127.0.0.8', ...o });
-    assert.deepEqual(JSON.parse((await C('/api/sys')).body).features, { terminal: false, docker: 'off', twoFactor: false });
+    assert.deepEqual(JSON.parse((await C('/api/sys')).body).features, { mode: 'safe', terminal: false, docker: 'off', twoFactor: false, allow: 'list' });
     assert.equal((await C('/api/term/ticket')).status, 403, 'terminal off');
     assert.equal((await C('/api/docker/containers')).status, 403, 'Docker off');
     assert.equal((await C('/api/sys', { from: '127.0.0.1' })).status, 403, 'a session cookie from elsewhere doesn’t get past the allow-list');
@@ -324,16 +339,43 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await C('/api/sys')).status, 200, 'signed-in devices keep working');
     assert.equal(fs.statSync(path.join(homeC, '.config/deskroom/lockout.json')).mode & 0o777, 0o600, 'the lockout is kept in a private file');
     c.kill(); await new Promise(ok => c.on('exit', ok));
-    const c2 = await start({ HOME: homeC, DESKROOM_TERMINAL: 'off', DESKROOM_DOCKER: 'off', DESKROOM_ALLOW: '127.0.0.8/29', DESKROOM_DRIVES: `C:Home:${homeC}:ro` });
+    // started again in plain safe mode: every drive read-only (a ":ro" drive too, which used to stop the start), two-factor codes on
+    const c2 = await start({ HOME: homeC, DESKROOM_ALLOW: '127.0.0.8/29', DESKROOM_DRIVES: `C:Home:${homeC}:ro` });
+    assert.equal((await req(c2.port, '/api/sys', { cookie: sc.cookie, from: '127.0.0.8' })).status, 401, 'turning two-factor codes on ends the sessions made without one');
     assert.equal((await login(c2.port, PW, undefined, '127.0.0.15')).status, 429, 'a restart doesn’t lift the lock');
+    const keyC = fs.readFileSync(path.join(homeC, '.config/deskroom/2fa'), 'utf8').split('\n')[0];
+    const knownC = await req(c2.port, '/api/login', { method: 'POST', from: '127.0.0.15', cookie: sc.device, body: JSON.stringify({ password: PW, code: server.totp(server.fromB32(keyC), Math.floor(Date.now() / 30000)) }) });
+    assert.equal(knownC.status, 200, 'a browser that signed in before gets past a lock strangers set off, also after a restart');
+    const wrongC = () => req(c2.port, '/api/login', { method: 'POST', from: '127.0.0.15', cookie: sc.device, body: JSON.stringify({ password: 'wrong guess no. z' }) });
+    assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(wrongC)).then(r => r.map(x => x.status)), [401, 401, 401, 401, 401]);
+    assert.equal((await wrongC()).status, 429, 'after 5 wrong tries of its own, it is a stranger again');
+    const roC = await req(c2.port, '/api/fs/write?path=/C/x.txt', { method: 'PUT', body: 'x', cookie: knownC.cookie, from: '127.0.0.15' });
+    assert.equal(roC.body, 'Home (C:) is read-only.', 'a drive marked :ro says so, without blaming safe mode');
+
+    // a server started with nothing set: safe mode, two-factor codes, private networks only, and a folder of its own instead of the whole home
+    const homeE = path.join(tmp, 'homeE'); fs.mkdirSync(homeE);
+    const e = await start({ HOME: homeE });
+    assert.equal((await login(e.port, PW)).status, 401, 'two-factor sign-in is on');
+    const keyE = fs.readFileSync(path.join(homeE, '.config/deskroom/2fa'), 'utf8').split('\n')[0];
+    const se = await login(e.port, PW, server.totp(server.fromB32(keyE), Math.floor(Date.now() / 30000)));
+    assert.equal(se.status, 200);
+    const E = (p, o = {}) => req(e.port, p, { cookie: se.cookie, ...o }), sysE = JSON.parse((await E('/api/sys')).body);
+    assert.deepEqual(sysE.features, { mode: 'safe', terminal: false, docker: 'off', twoFactor: true, allow: 'private' }, 'safe mode: no terminal, no Docker app');
+    assert.deepEqual(sysE.drives.map(d => [d.id, d.label, d.path, d.ro]), [['C', 'Files', path.join(fs.realpathSync(homeE), 'Deskroom'), true]], 'one read-only drive: ~/Deskroom');
+    assert.deepEqual(JSON.parse((await E('/api/fs/readdir?path=/C')).body).map(i => i.name), ['Desktop'], 'with a desktop folder to show');
+    const roE = await E('/api/fs/write?path=/C/Desktop/x.txt', { method: 'PUT', body: 'x' });
+    assert.equal(roE.status, 403); assert.match(roE.body, /safe mode: start it with DESKROOM_MODE=standard/, 'the refusal says how to change files');
+    assert.equal((await E('/api/term/ticket')).status, 403); assert.equal((await E('/api/docker/containers')).status, 403);
 
     // settings that would be unsafe refuse to start
     const short = spawnSync(process.execPath, ['server.js'], { cwd: __dirname, env: { PATH: process.env.PATH, HOME: homeC, DESKROOM_PASSWORD: 'short', PORT: '0' }, encoding: 'utf8', timeout: 10000 });
     assert.notEqual(short.status, 0); assert.match(short.stderr, /at least 12 characters/);
+    const badMode = spawnSync(process.execPath, ['server.js'], { cwd: __dirname, env: { PATH: process.env.PATH, HOME: homeC, DESKROOM_PASSWORD: PW, DESKROOM_MODE: 'constructor', PORT: '0' }, encoding: 'utf8', timeout: 10000 });
+    assert.notEqual(badMode.status, 0); assert.match(badMode.stderr, /DESKROOM_MODE must be safe, standard or admin/, 'an unknown mode stops the start');
     const homeD = path.join(tmp, 'homeD'); fs.mkdirSync(path.join(homeD, '.config/deskroom'), { recursive: true }); fs.writeFileSync(path.join(homeD, '.config/deskroom/2fa'), '\n');
     const damaged = spawnSync(process.execPath, ['server.js'], { cwd: __dirname, env: { PATH: process.env.PATH, HOME: homeD, DESKROOM_PASSWORD: PW, DESKROOM_2FA: '1', PORT: '0' }, encoding: 'utf8', timeout: 10000 });
     assert.notEqual(damaged.status, 0); assert.match(damaged.stderr, /two-factor key .* is damaged/, 'a damaged 2FA key stops the start: its codes would be anyone’s');
-    console.log('all deskroom checks passed');
+    log('all deskroom checks passed');
   } finally {
     for (const k of kids) k.kill();
     server.close(); server.closeAllConnections(); fakeSock.close(); fakeTcp.close();

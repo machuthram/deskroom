@@ -18,7 +18,7 @@ renderDock();
   SRV = await api('server-apps').catch(() => []);
   renderDock();
   renderMenubar();
-  await api('fs/mkdir', { path: DESKTOP, exist_ok: 1 }, 'POST').catch(() => {});
+  if (!SYS.drives?.find(d => d.id === DESKTOP.split('/')[1])?.ro) await api('fs/mkdir', { path: DESKTOP, exist_ok: 1 }, 'POST').catch(() => {}); // read-only: the server made it at start
   folderView($('#desktop'), DESKTOP, { desktop: true });
   views.add({ load: renderHome }); // the iPhone home screen shows the Desktop's web shortcuts
   wasIOS = null;

@@ -273,11 +273,13 @@ function settingsApp(section = 'appearance') {
       for (const [v, l] of Object.entries(WALLPAPERS)) { const b = grid.appendChild(btn('', () => { set('wallpaper', v); w.show(sec); }, 'wp' + (PREFS.wallpaper === v ? ' on' : ''))); b.append(mk('span', 'wp-swatch wp-' + v), mk('span', '', l)); }
     } else if (sec === 'security') { // set on the server (see the README); shown here so you can check them
       const f = SYS.features || {}, ro = (SYS.drives || []).filter(d => d.ro);
-      group.append(row('Two-factor sign-in', mk('span', 'hint', f.twoFactor ? 'On' : 'Off'), 'DESKROOM_2FA=1 turns it on'),
-        row('Terminal', mk('span', 'hint', f.terminal === false ? 'Off' : 'On'), 'DESKROOM_TERMINAL=off turns it off'),
+      group.append(row('Mode', mk('span', 'hint', { safe: 'Safe: look only', standard: 'Standard', admin: 'Admin' }[f.mode] || '—'), 'DESKROOM_MODE: safe, standard or admin'),
+        row('Two-factor sign-in', mk('span', 'hint', f.twoFactor ? 'On' : 'Off'), f.twoFactor ? 'DESKROOM_2FA=0 turns it off' : 'DESKROOM_2FA=1 turns it on'),
+        row('Who can connect', mk('span', 'hint', { private: 'Private networks', list: 'Your list', any: 'Anyone' }[f.allow] || '—'), 'DESKROOM_ALLOW: addresses, or any'),
+        row('Terminal', mk('span', 'hint', f.terminal === false ? 'Off' : 'On'), 'DESKROOM_TERMINAL: on or off'),
         row('Docker', mk('span', 'hint', { off: 'Off', read: 'View only', full: 'Full control' }[f.docker] || 'Full control'), 'DESKROOM_DOCKER: off, read or full'),
         row('Read-only drives', mk('span', 'hint', ro.map(d => `${d.label} (${d.id}:)`).join(', ') || 'None'), 'Add :ro to a drive in DESKROOM_DRIVES'));
-      pane.append(mk('p', 'hint', 'These are set where Deskroom runs, with DESKROOM_2FA, DESKROOM_TERMINAL, DESKROOM_DOCKER and DESKROOM_DRIVES.'));
+      pane.append(mk('p', 'hint', 'These are set where Deskroom runs. DESKROOM_MODE sets them all at once; DESKROOM_2FA, DESKROOM_ALLOW, DESKROOM_TERMINAL, DESKROOM_DOCKER and DESKROOM_DRIVES change one each.'));
       pane.appendChild(mk('div', 'set-group')).append(row('This browser', btn('Sign Out', () => signOut(), 'get')),
         row('Every browser, and every open terminal', btn('Sign Out Everywhere', () => signOut(true), 'get danger')));
     } else {

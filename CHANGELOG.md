@@ -1,5 +1,30 @@
 # Changes
 
+## 0.3.0 (2026-12-21)
+
+Deskroom now starts locked down, and you open up what you need. Answers a third review, which asked for safe defaults.
+
+Changes you need to know about:
+
+- **It starts in safe mode.** Files can be looked at but not changed, and there is no terminal and no Docker app. `DESKROOM_MODE=standard` lets you change files and gives you one terminal. `DESKROOM_MODE=admin` gives four terminals and a Docker app that starts and stops containers. `DESKROOM_READONLY`, `DESKROOM_TERMINAL`, `DESKROOM_MAX_TERMINALS` and `DESKROOM_DOCKER` still work, and each changes one part of a mode.
+- **Two-factor sign-in is on.** The first start writes a key to `~/.config/deskroom/2fa` (in Docker: `/config/.config/deskroom/2fa`): add it to your authenticator app. Browsers that signed in without a code are signed out. `DESKROOM_2FA=0` turns it off.
+- **Only this machine and private networks can connect**: your home or office network, Docker's networks and Tailscale. Everyone else gets an empty page. Set `DESKROOM_ALLOW` to your own list, or to `any`.
+- **Without `DESKROOM_DRIVES`, Deskroom shows the folder `~/Deskroom`**, which it makes, instead of your whole home. The service file no longer makes your home a drive, and the Docker examples mount `~/Deskroom`.
+
+To get 0.2's behaviour back, set `DESKROOM_MODE=admin DESKROOM_DOCKER=read DESKROOM_2FA=0 DESKROOM_ALLOW=any`, and `DESKROOM_DRIVES=C:Home:$HOME` when you run it without Docker.
+
+New:
+
+- Browsers that signed in before can't be locked out by others' wrong guesses: each gets 5 wrong tries of its own. Sign Out Everywhere forgets them.
+- Activity lines in Deskroom's log for each sign-in, each change made through it, each terminal and each Docker action.
+- The Docker image has a health check.
+- The service file and the Docker examples also limit CPU and the number of processes.
+- Settings → Sign-in & Security shows the mode and who can connect, and the sign-in page says where the two-factor key is.
+
+Fixed:
+
+- Deskroom didn't start when every drive was read-only (`DESKROOM_READONLY=1`) and one of them was also marked `:ro`.
+
 ## 0.2.2 (2026-12-21)
 
 Answers a second review of Deskroom's risks.

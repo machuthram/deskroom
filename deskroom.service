@@ -5,13 +5,19 @@ After=network.target
 [Service]
 User=me
 WorkingDirectory=/home/me/deskroom
-Environment=DESKROOM_DRIVES=C:Home:/home/me
+# Deskroom starts in safe mode: it shows the folder ~/Deskroom, read-only, with no terminal and no Docker app.
+# To change files and get a terminal, remove the # from the first line. For other folders, the second (see the README).
+#Environment=DESKROOM_MODE=standard
+#Environment=DESKROOM_DRIVES=C:Files:/home/me/Deskroom,D:Photos:/srv/photos:ro
 Environment=PORT=8080
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 # The limits below cover programs started in Deskroom's terminal too.
 # Node.js sizes its memory to the limit: with this one Deskroom stays near 90 MB, even after big folders.
 MemoryMax=512M
+# At most one CPU core and 256 processes and threads, so nothing started from Deskroom can starve the rest of the server.
+CPUQuota=100%
+TasksMax=256
 # Nothing started from Deskroom can gain more rights than this user has, so sudo doesn't work in its terminal.
 # Remove this line if you need sudo there.
 NoNewPrivileges=yes
