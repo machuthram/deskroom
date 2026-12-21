@@ -1,5 +1,15 @@
 # Changes
 
+## 0.2.1 (2026-12-21)
+
+Small fixes, found by the new code scanning.
+
+Fixed:
+
+- Files and folders with a line break in their name couldn't be opened, changed or deleted.
+- Unexpected errors are logged on one line, so a file name in one can't add fake lines to the log.
+- The Notes app reads each note through the file it checked, so a note swapped for a link at that moment can't show a file from outside your drives.
+
 ## 0.2.0 (2026-12-21)
 
 A security release. It answers a review of Deskroom's risks; [Security in the README](README.md#security) says what each change protects against.

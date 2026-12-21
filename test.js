@@ -86,6 +86,15 @@ server.listen(0, '127.0.0.1', async () => {
     assert.equal((await call('/api/fs/write?path=/C/escape/x&overwrite=1', 'PUT', 'x')).status, 403);
     assert.ok(!fs.existsSync(path.join(outside, 'x')));
 
+    // a line break is allowed in a Linux file name; an error about such a name is still logged on one line
+    const twoLines = encodeURIComponent('/C/two\nlines.txt');
+    assert.equal((await call(`/api/fs/write?path=${twoLines}`, 'PUT', 'x')).status, 200, 'a name with a line break can be made');
+    assert.equal(await (await call(`/api/fs/read?path=${twoLines}`)).text(), 'x', 'and read');
+    assert.equal((await call(`/api/fs/delete?path=${twoLines}`, 'POST')).status, 200, 'and deleted');
+    const logged = [], logError = console.error; console.error = (...a) => logged.push(a.join(' '));
+    try { await call(`/api/fs/write?path=${encodeURIComponent('/C/x\nFAKE LOG LINE\n' + 'y'.repeat(300))}`, 'PUT', 'x'); } finally { console.error = logError; }
+    assert.ok(logged.length === 1 && !logged[0].includes('\n') && logged[0].includes('ENAMETOOLONG'), 'errors are logged on one line: ' + logged);
+
     // delete moves to trash; deleting a symlink removes the link, not its target
     assert.equal((await call('/api/fs/delete?path=/C/escape', 'POST')).status, 200);
     assert.ok(fs.existsSync(path.join(outside, 'secret')), 'link target untouched');

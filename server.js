@@ -130,7 +130,7 @@ const inside = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? di
 // Client paths are /<drive letter>/…; realpath stops symlinks escaping the drive.
 // mode: 'follow' (read through links), 'create' (new or overwritten path), 'link' (rename/delete the entry itself).
 async function resolve(p, mode = 'follow') {
-  const [, id, rest] = /^\/([^/]*)(.*)$/.exec(path.posix.normalize('/' + (p || '')));
+  const [, id, rest] = /^\/([^/]*)(.*)$/s.exec(path.posix.normalize('/' + (p || ''))); // s: a file name may hold a line break
   const d = driveFor(p);
   if (!d) throw fail(id ? 404 : 400, id ? `there is no drive ${id}:` : 'open a drive first');
   const abs = path.join(d.root, rest);
@@ -566,9 +566,13 @@ async function api(req, res, u) {
       for (const [sub, archived] of [['', false], ['Archive', true]]) {
         for (const e of await fsp.readdir(path.join(dir, sub), { withFileTypes: true }).catch(() => [])) {
           if (!e.isFile() || !/\.(md|txt)$/i.test(e.name) || e.name.startsWith('.')) continue;
-          const f = path.join(dir, sub, e.name), st = await fsp.stat(f);
-          out.push({ path: `/${d.id}/Notes/${sub ? sub + '/' : ''}${e.name}`, name: e.name, archived, mtime: st.mtimeMs, size: st.size,
-            text: st.size > 200000 ? '' : await fsp.readFile(f, 'utf8'), big: st.size > 200000 });
+          // one open file for the size and the text: a note swapped for a link (or grown) meanwhile can't slip in
+          const fh = await fsp.open(path.join(dir, sub, e.name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW).catch(() => null);
+          if (!fh) continue; // gone, or now a link
+          try {
+            const st = await fh.stat(), big = st.size > 200000;
+            out.push({ path: `/${d.id}/Notes/${sub ? sub + '/' : ''}${e.name}`, name: e.name, archived, mtime: st.mtimeMs, size: st.size, text: big ? '' : await fh.readFile('utf8'), big });
+          } finally { await fh.close(); }
         }
       }
       let pinned = []; try { pinned = JSON.parse(await fsp.readFile(path.join(dir, '.pinned.json'), 'utf8')); } catch {}
@@ -622,7 +626,7 @@ function sendError(res, e) {
     const FRIENDLY = { ENOENT: 'It isn’t there any more.', EACCES: 'Deskroom isn’t allowed to open that.', EPERM: 'Deskroom isn’t allowed to change that.', EEXIST: 'Something with that name is already there.', ENOTEMPTY: 'That folder isn’t empty.', ENOSPC: 'The drive is full.', EISDIR: 'That’s a folder.', ENOTDIR: 'That isn’t a folder.', ELOOP: 'That link points to itself.', EXDEV: 'That can’t move between these drives.' };
     res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(e.status ? e.message : FRIENDLY[e.code] || 'Something went wrong on the server.');
-    if (!e.status && !FRIENDLY[e.code] && !['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(e.code)) console.error(e); // a dropped upload is normal
+    if (!e.status && !FRIENDLY[e.code] && !['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(e.code)) console.error(JSON.stringify(String(e.stack || e))); // a dropped upload is normal; one line, so a file name in the error can't fake log lines
   }
 }
 
