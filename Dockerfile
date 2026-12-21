@@ -1,0 +1,13 @@
+# Deskroom in a container. The desktop shows the folders you mount under /data; the terminal is a shell inside the container.
+FROM node:22-alpine
+RUN apk add --no-cache python3 bash
+WORKDIR /app
+COPY server.js pty.py ./
+COPY public ./public
+# the password made on first start is kept in /config (a volume), so it survives updates
+RUN mkdir -p /config /data && chmod 1777 /config /data  # any --user can keep its password here
+ENV HOST=0.0.0.0 PORT=8080 HOME=/config DESKROOM_DRIVES=C:Files:/data
+USER node
+VOLUME ["/config"]
+EXPOSE 8080
+CMD ["node", "server.js"]

@@ -1,0 +1,14 @@
+[Unit]
+Description=Deskroom: your server as a desktop in the browser
+After=network.target
+
+[Service]
+User=me
+WorkingDirectory=/home/me/deskroom
+Environment=DESKROOM_DRIVES=C:Home:/home/me
+Environment=PORT=8080
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

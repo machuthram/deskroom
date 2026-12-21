@@ -1,0 +1,4 @@
+[
+  { "id": "photos", "name": "Photos", "icon": "📷", "url": "https://photos.example.com" },
+  { "id": "music", "name": "Music", "icon": "🎵", "url": "https://music.example.com", "tab": true }
+]

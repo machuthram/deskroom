@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1b2b">
+<title>Deskroom</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='6' y='14' width='88' height='60' rx='8' fill='%23333'/><rect x='12' y='20' width='76' height='48' rx='3' fill='%236f5bd6'/><rect x='0' y='78' width='100' height='8' rx='4' fill='%23999'/></svg>">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage"><div id="strip"></div><div id="snap" hidden></div></div>
+<div id="desktop" class="desktop" aria-label="Desktop"></div>
+<div id="ios-home" aria-label="Home Screen"></div>
+<div id="ios-status"><span id="sb-time"></span><span class="sb-right"><span id="sb-signal"></span><span id="sb-wifi"></span><span id="sb-batt"></span></span></div>
+<div id="ios-bar" aria-label="Home bar: swipe up for Home, swipe up and hold for the app switcher"><span></span></div>
+<div id="ios-switcher" hidden></div>
+<header id="menubar">
+  <nav id="mb-left" aria-label="Menu bar"></nav>
+  <div id="mb-right"><button id="mb-spot" aria-label="Search" title="Search (Ctrl-Space)">⌕</button><button id="mb-cc" aria-label="Quick Settings" title="Quick Settings"><span class="cc-glyph"></span></button><button id="mb-clock" aria-label="Notifications"></button></div>
+</header>
+<div id="dock" role="toolbar" aria-label="Dock"><div id="dock-inner"></div></div>
+<div id="mission" hidden><div id="mc-bar"></div></div>
+<div id="mc-label" hidden></div>
+<div id="launchpad" hidden></div>
+<div id="spotlight" hidden></div>
+<div id="switcher" hidden></div>
+<div id="ql" hidden></div>
+<aside id="nc" hidden></aside>
+<aside id="cc" hidden></aside>
+<div id="banners"></div>
+<div id="menus"></div>
+<div id="dialogs"></div>
+<input type="file" id="upl" multiple hidden>
+<script src="js/core.js"></script>
+<script src="js/wm.js"></script>
+<script src="js/finder.js"></script>
+<script src="js/apps.js"></script>
+<script src="js/docker.js"></script>
+<script src="js/notes.js"></script>
+<script src="js/drawing.js"></script>
+<script src="js/ios.js"></script>
+<script src="js/boot.js"></script>
+</body>
+</html>
