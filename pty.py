@@ -14,6 +14,11 @@ pid, fd = pty.fork()
 if pid == 0:  # the shell
     os.environ["TERM"] = "xterm-256color"
     os.environ.setdefault("LANG", "C.UTF-8")
+    try:  # if memory runs out, what runs in here is stopped first, before Deskroom and the server's other services
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("1000")
+    except OSError:
+        pass
     try:
         os.chdir(os.environ.pop("DESKROOM_TERM_CWD", "") or os.path.expanduser("~"))
     except OSError:

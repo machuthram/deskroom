@@ -50,6 +50,10 @@ const keep = (name, make) => { // read a secret file, or create it once (0600)
   fs.mkdirSync(CONF, { recursive: true, mode: 0o700 }); const v = make(); fs.writeFileSync(f, v, { mode: 0o600, flag: 'wx' });
   return v;
 };
+// The file manager never reaches this folder, nor moves, copies or deletes one holding it (see notSettings):
+// a stolen session mustn't get the password or the 2FA key there, or plant a sign-in.
+try { fs.mkdirSync(CONF, { recursive: true, mode: 0o700 }); } catch {} // a read-only home keeps nothing there
+const CONF_REAL = (() => { try { return fs.realpathSync(CONF); } catch { return CONF; } })();
 const PASS_FILE = path.join(CONF, 'password');
 const PASS = process.env.DESKROOM_PASSWORD || keep('password', () => crypto.randomBytes(15).toString('base64url') + '\n').trim();
 if (PASS.length < 12) throw new Error('DESKROOM_PASSWORD must be at least 12 characters');
@@ -70,9 +74,12 @@ function codeOk(code) {
   return false;
 }
 const digest = x => crypto.createHash('sha256').update(String(x)).digest();
-// Wrong guesses: 5 from one address lock it out for 15 minutes; 30 from anywhere lock every sign-in for 15 minutes (a restart clears it).
-const FAILS = new Map(); let failTimes = [];
-const LOCK_MS = 15 * 60000;
+// Wrong guesses: 5 from one address lock it out for 15 minutes; 30 from anywhere lock every sign-in for 15 minutes.
+// Kept in a file too, so a restart doesn't hand out fresh guesses.
+const LOCK_FILE = path.join(CONF, 'lockout.json'), LOCK_MS = 15 * 60000;
+const saved = (() => { try { const j = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')); return { fails: new Map(j.fails), times: j.times.filter(Number.isFinite) }; } catch { return { fails: new Map(), times: [] }; } })();
+const FAILS = saved.fails; let failTimes = saved.times;
+const saveFails = () => { try { fs.writeFileSync(LOCK_FILE + '.tmp', JSON.stringify({ fails: [...FAILS], times: failTimes }), { mode: 0o600 }); fs.renameSync(LOCK_FILE + '.tmp', LOCK_FILE); } catch {} };
 function lockedFor(ip) {
   const now = Date.now(); failTimes = failTimes.filter(t => now - t < LOCK_MS);
   return Math.max(failTimes.length >= 30 ? failTimes[0] + LOCK_MS - now : 0, (FAILS.get(ip)?.until || 0) - now);
@@ -81,7 +88,7 @@ function failed(ip) {
   const f = FAILS.get(ip) || { n: 0, until: 0 }; failTimes.push(Date.now());
   if (++f.n >= 5) { f.n = 0; f.until = Date.now() + LOCK_MS; }
   if (FAILS.size > 10000) FAILS.clear(); // shortcut: forgets old addresses wholesale; the global limit still holds
-  FAILS.set(ip, f);
+  FAILS.set(ip, f); saveFails();
 }
 // Sessions: a random token in an HttpOnly cookie. The server keeps only its hash (also in a file, so a restart keeps you signed in):
 // a stolen sessions file signs nobody in. 7 days without use or 30 days in all, then sign in again.
@@ -108,7 +115,7 @@ async function signIn(req, res) {
     failed(ip); await new Promise(r => setTimeout(r, 700)); // slows guessing down
     throw fail(401, TWO_FA ? 'Wrong password or code.' : 'Wrong password.');
   }
-  FAILS.delete(ip);
+  if (FAILS.delete(ip)) saveFails();
   const t = crypto.randomBytes(32).toString('base64url'), now = Date.now();
   for (const [k, s] of SESSIONS) if (now - s.used > IDLE_MS || now - s.born > MAX_MS) SESSIONS.delete(k); // expired ones are forgotten
   SESSIONS.set(digest(t).toString('hex'), { born: now, used: now }); saveSessions();
@@ -126,6 +133,8 @@ const MIME = { apk: 'application/vnd.android.package-archive', html: 'text/html;
 
 const fail = (status, msg) => Object.assign(new Error(msg), { status });
 const inside = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// holding: also refuse a folder that holds Deskroom's settings (to move, copy or delete it would take them along)
+const notSettings = (f, holding) => { if (inside(f, CONF_REAL) || (holding && inside(CONF_REAL, f))) throw fail(403, 'Deskroom keeps its own password and sign-ins there, so the file manager leaves it alone.'); return f; };
 
 // Client paths are /<drive letter>/…; realpath stops symlinks escaping the drive.
 // mode: 'follow' (read through links), 'create' (new or overwritten path), 'link' (rename/delete the entry itself).
@@ -143,7 +152,7 @@ async function resolve(p, mode = 'follow') {
     if (mode === 'create' && st?.isSymbolicLink()) real = await fsp.realpath(real); // dangling link throws ENOENT
   }
   if (!inside(real, d.root)) throw fail(403, 'outside the drive');
-  return real;
+  return notSettings(real, mode === 'link');
 }
 
 const json = (res, data) => { // big replies (a 10,000-file folder is ~700 KB) go gzipped: ~10× less to send to a phone
@@ -423,6 +432,8 @@ async function api(req, res, u) {
       if (d.trash && inside(f, d.trash)) throw fail(400, 'use Move to Trash for the Trash');
       const old = await fsp.stat(f).catch(() => null);
       if (old && !over) throw fail(409, 'already exists');
+      const disk = await fsp.statfs(path.dirname(f)).catch(() => null), free = disk?.blocks ? disk.bavail * disk.bsize : Infinity; // some network drives tell nothing
+      if (+req.headers['content-length'] > free - 2 ** 30) throw fail(507, `Not enough room on ${d.label} (${d.id}:): Deskroom always leaves 1 GB free there, so the server keeps working.`);
       const tmp = path.join(path.dirname(f), `.${path.basename(f)}.deskroom-part-${crypto.randomBytes(4).toString('hex')}`);
       try {
         await pipeline(req, fs.createWriteStream(tmp, { flags: 'wx', mode: old ? old.mode & 0o777 : 0o666 }));
@@ -457,6 +468,7 @@ async function api(req, res, u) {
     case '/api/fs/copy': {
       want('POST');
       const from = await resolve(q('from')), to = writable(await resolve(q('to'), 'create')), dt = driveFor(q('to'));
+      notSettings(from, true);
       if (dt.trash && inside(to, dt.trash)) throw fail(400, 'not inside the Trash');
       if (inside(to, from)) throw fail(400, "can't copy a folder into itself");
       if (await fsp.lstat(to).then(() => true, () => false)) throw fail(409, 'destination exists');
@@ -662,6 +674,7 @@ if (require.main === module) {
     if (TWO_FA) console.log(`Two-factor sign-in is on: add the key in ${TOTP_FILE} to your authenticator app`);
     console.log(`Terminal: ${TERMINAL ? 'on' : 'off'}. Docker: ${DOCKER_MODE}.${DRIVES.some(d => d.ro) ? ' Read-only: ' + DRIVES.filter(d => d.ro).map(d => d.id + ':').join(' ') : ''}`);
     const loopback = /^(127\.|::1$|localhost$)/.test(HOST), container = fs.existsSync('/.dockerenv');
-    if (!loopback && !container && !ALLOW.length) console.warn(`Warning: Deskroom listens on ${HOST}, so anyone who can reach this port sees the sign-in page. Put it behind HTTPS and set DESKROOM_ALLOW.`);
+    const todo = ['Put it behind HTTPS', !ALLOW.length && 'set DESKROOM_ALLOW', !TWO_FA && 'turn on two-factor sign-in (DESKROOM_2FA=1)'].filter(Boolean);
+    if (!loopback && !container && todo.length > 1) console.warn(`Warning: Deskroom listens on ${HOST}, so anyone who can reach this port sees the sign-in page. ${todo.slice(0, -1).join(', ')} and ${todo.at(-1)}.`);
   });
 }

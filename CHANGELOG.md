@@ -1,5 +1,20 @@
 # Changes
 
+## 0.2.2 (2026-12-21)
+
+Answers a second review of Deskroom's risks.
+
+Fixed:
+
+- When Deskroom's settings folder lies inside one of its drives, as with the service file, the file manager could open it. Someone who got hold of a signed-in browser could read the password and the two-factor key there, and stay in after Sign Out Everywhere. The folder is now out of the file manager's reach, and so is moving, copying or deleting a folder that holds it. The Docker image keeps its settings outside the drives and wasn't affected.
+
+Changed:
+
+- Restarting Deskroom no longer lifts a lockout after wrong guesses: it's kept in a file.
+- An upload that would leave less than 1 GB free on its drive is refused.
+- If the server runs out of memory, programs started from the terminal are stopped first.
+- The start-up warning about listening beyond this machine also asks for two-factor sign-in.
+
 ## 0.2.1 (2026-12-21)
 
 Small fixes, found by the new code scanning.

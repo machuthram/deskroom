@@ -169,13 +169,14 @@ server.listen(0, '127.0.0.1', async () => {
       const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/term?ticket=${ticket}`, { headers: { cookie } });
       let text = '';
       ws.binaryType = 'arraybuffer';
-      ws.onopen = () => ws.send(new TextEncoder().encode('echo "sum=$((40+2)) cols=$(tput cols) dir=$(basename "$PWD") pw=${DESKROOM_PASSWORD:-none}"; exit\r'));
+      ws.onopen = () => ws.send(new TextEncoder().encode('echo "sum=$((40+2)) cols=$(tput cols) dir=$(basename "$PWD") pw=${DESKROOM_PASSWORD:-none} oom=$(cat /proc/self/oom_score_adj 2>/dev/null)"; exit\r'));
       ws.onmessage = e => (text += new TextDecoder().decode(e.data));
       ws.onclose = () => ok(text);
       ws.onerror = no;
       setTimeout(() => no(new Error('terminal timeout: ' + text)), 10000);
     });
     assert.match(out, /sum=42 cols=100 dir=Desktop pw=none/, 'shell runs, sized, in the folder, without Deskroom secrets');
+    if (process.platform === 'linux') assert.match(out, /oom=1000/, 'when memory runs out, what runs in the terminal is stopped first');
     assert.equal(await wsOpen(server.address().port, ticket, cookie), null, 'tickets work once');
     const { ticket: t2 } = await (await call('/api/term/ticket')).json();
     assert.equal(await wsOpen(server.address().port, t2), null, 'a ticket alone opens nothing: the WebSocket needs the sign-in cookie too');
@@ -196,6 +197,12 @@ server.listen(0, '127.0.0.1', async () => {
     assert.ok(!fs.readdirSync(data).some(n => n.includes('deskroom-part')), 'no partial file left behind');
     assert.equal((await call('/api/fs/write?path=/D/precious.txt&overwrite=1', 'PUT', 'new text')).status, 200);
     assert.equal(fs.readFileSync(path.join(data, 'precious.txt'), 'utf8'), 'new text');
+    const huge = await new Promise(done => { // a 1 PB upload: refused before a byte is written
+      const r = http.request(base + '/api/fs/write?path=/D/huge.bin', { method: 'PUT', headers: { cookie, 'x-deskroom': '1', 'content-length': 1e15 } }, res => { done(res.statusCode); r.destroy(); });
+      r.on('error', () => {}); r.flushHeaders();
+    });
+    assert.equal(huge, 507, 'an upload that would fill the drive is refused');
+    assert.ok(!fs.readdirSync(data).some(n => n.includes('huge.bin')), 'and leaves nothing behind');
     assert.equal((await call('/%E0%A4%A')).status, 400, 'bad escapes are a 400');
     assert.equal((await call('/api/fs/mkdir?path=/D/Desktop&exist_ok=1', 'POST')).status, 200);
     assert.equal((await call('/api/fs/mkdir?path=/D/Desktop&exist_ok=1', 'POST')).status, 200, 'mkdir exist_ok is idempotent');
@@ -282,6 +289,14 @@ server.listen(0, '127.0.0.1', async () => {
     b.kill(); await new Promise(ok => b.on('exit', ok)); kids.length = 0;
     b = await start({ HOME: homeB, DESKROOM_2FA: '1', DESKROOM_DRIVES: `C:Home:${homeB}` });
     assert.equal((await req(b.port, '/api/sys', { cookie: sb.cookie })).status, 200, 'a restart keeps you signed in');
+    // here Deskroom's settings lie inside drive C:, as with the service file: a stolen session must not reach the 2FA key or plant a sign-in
+    for (const [p, method] of [['/api/fs/read?path=/C/.config/deskroom/2fa'], ['/api/fs/readdir?path=/C/.config/deskroom'], ['/api/fs/write?path=/C/.config/deskroom/sessions.json&overwrite=1', 'PUT'],
+      ['/api/fs/copy?from=/C/.config&to=/C/cfg', 'POST'], ['/api/fs/rename?from=/C/.config&to=/C/cfg', 'POST'], ['/api/fs/delete?path=/C/.config', 'POST']]) {
+      const r = await req(b.port, p, { cookie: sb.cookie, method, body: method === 'PUT' ? 'x' : undefined });
+      assert.equal(r.status, 403, `settings out of reach: ${p}`); assert.match(r.body, /leaves it alone/);
+    }
+    assert.equal((await req(b.port, '/api/fs/readdir?path=/C/.config', { cookie: sb.cookie })).status, 200, 'the folder around them still opens');
+    assert.equal(fs.readFileSync(keyFile, 'utf8').split('\n')[0], key32, 'the key is untouched'); assert.ok(!fs.existsSync(path.join(homeB, 'cfg')), 'and nothing was copied or moved');
 
     // a third server: terminal and Docker off, only 127.0.0.8–15 may connect
     // its drives sit inside each other: C: (read-only) holds D:, and D: holds E: (read-only)
@@ -307,6 +322,10 @@ server.listen(0, '127.0.0.1', async () => {
     await Promise.all([9, 10, 11, 12, 13, 14].flatMap(n => [1, 2, 3, 4, 5].map(() => login(c.port, 'wrong guess no. y', undefined, `127.0.0.${n}`))));
     assert.equal((await login(c.port, PW, undefined, '127.0.0.15')).status, 429, 'a fresh address is locked out too');
     assert.equal((await C('/api/sys')).status, 200, 'signed-in devices keep working');
+    assert.equal(fs.statSync(path.join(homeC, '.config/deskroom/lockout.json')).mode & 0o777, 0o600, 'the lockout is kept in a private file');
+    c.kill(); await new Promise(ok => c.on('exit', ok));
+    const c2 = await start({ HOME: homeC, DESKROOM_TERMINAL: 'off', DESKROOM_DOCKER: 'off', DESKROOM_ALLOW: '127.0.0.8/29', DESKROOM_DRIVES: `C:Home:${homeC}:ro` });
+    assert.equal((await login(c2.port, PW, undefined, '127.0.0.15')).status, 429, 'a restart doesn’t lift the lock');
 
     // settings that would be unsafe refuse to start
     const short = spawnSync(process.execPath, ['server.js'], { cwd: __dirname, env: { PATH: process.env.PATH, HOME: homeC, DESKROOM_PASSWORD: 'short', PORT: '0' }, encoding: 'utf8', timeout: 10000 });

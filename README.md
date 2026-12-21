@@ -86,17 +86,18 @@ Deskroom is made for one person: you. Whoever signs in can do what the account r
 What guards the way in:
 
 - A sign-in page. The password must be at least 12 characters; the one Deskroom makes has 20 random ones.
-- Wrong guesses are slowed down. 5 from one address lock that address out for 15 minutes. 30 within 15 minutes, from anywhere, lock every new sign-in for up to 15 minutes, while devices already signed in keep working.
+- Wrong guesses are slowed down. 5 from one address lock that address out for 15 minutes. 30 within 15 minutes, from anywhere, lock every new sign-in for up to 15 minutes, while devices already signed in keep working. Restarting Deskroom doesn't lift a lock.
 - Optional two-factor sign-in with codes from an authenticator app.
 - Sessions live in a cookie that scripts can't read (`HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS). They end after 7 days without use or 30 days in all. The server keeps only a hash of each one, so its sessions file can't be used to sign in.
 - **Sign Out Everywhere** (Settings → Sign-in & Security) signs out every browser and closes every open terminal.
+- The file manager never opens Deskroom's own settings folder (`~/.config/deskroom`, with the password, the two-factor key and the sign-ins), and won't move, copy or delete a folder that holds it. So someone who got hold of a signed-in browser can't take the password or the key from there, and Sign Out Everywhere still shuts them out. (A shell can still read them: turn the terminal off if that matters.)
 - Pages run only Deskroom's own scripts (a strict Content Security Policy), can't be shown inside other sites, and refuse requests made by other sites.
 
 The risks, and what to do about each:
 
-**The internet.** Keep Deskroom off it if you can: use Tailscale or a VPN. If you must open it, put it behind HTTPS, turn on two-factor sign-in, and limit who can connect with `DESKROOM_ALLOW`. Deskroom warns at start-up when it listens beyond this machine without an allow-list. Behind a reverse proxy, Deskroom sees the proxy's address instead of the visitor's: filter addresses in the proxy, and know that the per-address lockout then counts everyone together. Anyone who can reach the sign-in page can keep new sign-ins locked by guessing wrong; devices already signed in keep working.
+**The internet.** Keep Deskroom off it if you can: use Tailscale or a VPN. If you must open it, put it behind HTTPS, turn on two-factor sign-in, and limit who can connect with `DESKROOM_ALLOW`. Deskroom warns at start-up when it listens beyond this machine without an allow-list or two-factor sign-in. Behind a reverse proxy, Deskroom sees the proxy's address instead of the visitor's: filter addresses in the proxy, and know that the per-address lockout then counts everyone together. Anyone who can reach the sign-in page can keep new sign-ins locked by guessing wrong; devices already signed in keep working.
 
-**The terminal.** It is a real shell. Turn it off with `DESKROOM_TERMINAL=off` if you don't need it. In Docker it is a shell inside the container. The service file below keeps everything started from Deskroom from gaining more rights, so `sudo` doesn't work there. If your user is in the `docker` group, a shell can control Docker whatever `DESKROOM_DOCKER` says.
+**The terminal.** It is a real shell. Turn it off with `DESKROOM_TERMINAL=off` if you don't need it. In Docker it is a shell inside the container. The service file below keeps everything started from Deskroom from gaining more rights, so `sudo` doesn't work there. If your user is in the `docker` group, a shell can control Docker whatever `DESKROOM_DOCKER` says. If the server runs out of memory, the programs started from the terminal are stopped first, before Deskroom and your other services.
 
 <a id="docker"></a>**Docker.** Docker's socket gives full control of the host. The Docker app is view-only by default, and `DESKROOM_DOCKER=off` removes it. But a socket mounted into Deskroom could still be misused if Deskroom itself were broken into, so put a read-only socket proxy in between:
 
@@ -127,6 +128,8 @@ The proxy publishes no port, so only Deskroom can reach it. Container settings c
 
 **Deleting files.** Deleting moves things to a Trash on the same drive. Only emptying the Trash, or deleting inside it, is final. Make folders you only want to look at read-only drives (`:ro`), or set `DESKROOM_READONLY=1` for all of them. Deskroom is not a backup: keep real backups (restic, Borg, or your provider's snapshots) of anything you can't lose.
 
+**A full disk.** Deskroom refuses an upload that would leave less than 1 GB free on its drive, so a big upload can't stop your other services from writing.
+
 **If you think someone else got in.** Use Sign Out Everywhere. Change the password: set a new `DESKROOM_PASSWORD`, or delete `~/.config/deskroom/password` and restart to get a new one. Then check what a shell could have left behind, such as `~/.ssh/authorized_keys` and `crontab -l`.
 
 **How sure can you be?** Deskroom is young and written by one person. It is checked by its own tests, by automatic code scanning (CodeQL) and by its author's security review, but nobody independent has audited it. Report problems as described in [SECURITY.md](SECURITY.md).
@@ -154,6 +157,8 @@ Node.js sizes its memory to what it is given. Measured on a 64-bit ARM server wi
 - With the service file's `MemoryMax=512M`: 92 MB.
 - The Docker image with `--memory 256m`: never above 75 MB.
 - With no limit on a server with lots of memory, Node.js tidies up less eagerly: about 220 MB.
+
+Big files stream through and are never held in memory: with no limit, uploading and then downloading a 1 GB file took Deskroom from 67 MB to 102 MB. When nobody uses it, Deskroom does nothing in the background, and a search reads only names and stops after about a second.
 
 Each open terminal adds about 15 MB, plus whatever you run in it. At most `DESKROOM_MAX_TERMINALS` terminals can be open at once, and at most 3 previews are made at a time. On a shared server, give Deskroom a limit: `--memory 256m` for Docker, or `MemoryMax=` in the service file, which also covers programs started from its terminal.
 
