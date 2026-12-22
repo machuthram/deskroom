@@ -90,7 +90,19 @@ Deskroom listens only on your own machine by default. Reach it through something
 - **Tailscale**: `tailscale serve --bg --https=8443 http://127.0.0.1:8080`, then open `https://<your machine>.<your tailnet>.ts.net:8443` on any of your devices.
 - **A VPN** such as WireGuard, or **a reverse proxy you already use** (Caddy, nginx) with HTTPS in front of `127.0.0.1:8080`.
 
-On a phone, use "Add to Home Screen" to open it full screen like an app.
+On Android, use the app below. On an iPhone, use "Add to Home Screen" in Safari to open it full screen like an app: Apple only allows apps from its App Store.
+
+### The Android app
+
+Each [release](https://github.com/machuthram/deskroom/releases/latest) has the Deskroom app for Android (`Deskroom_<version>_android.apk`). Open it on your phone, and allow installs from your browser when Android asks.
+
+- The first time, it asks for your Deskroom's address: the one you open in a browser, such as `https://<your machine>.<your tailnet>.ts.net:8443`.
+- Back closes windows and goes back inside Deskroom. On Deskroom's home screen, it asks whether to close the app or change the address.
+- Files you download go to the phone's Downloads folder. Other websites open in your browser.
+- It's only a window onto your Deskroom: the server still decides who gets in, and the app keeps nothing but the address. Use an `https://` address if you can: over `http://`, others on the same network can read what you send.
+- It doesn't open servers with a self-signed certificate. Tailscale, or a reverse proxy with a certificate from Let's Encrypt, gives one it opens.
+
+`android/build.sh` builds it yourself; the top of the file says what it needs.
 
 ## Security
 

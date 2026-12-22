@@ -1,5 +1,15 @@
 # Changes
 
+## 0.3.1 (2026-12-21)
+
+Deskroom has an app for Android.
+
+New:
+
+- **The Deskroom app for Android**, added to each release from now on as `Deskroom_<version>_android.apk`. It opens your Deskroom full screen, and the phone's Back key closes windows and goes back inside it. The first time, it asks for your Deskroom's address; it keeps nothing else. See [The Android app](README.md#the-android-app).
+
+Deskroom itself is unchanged: the 0.3.1 Docker image runs the same Deskroom as 0.3.0.
+
 ## 0.3.0 (2026-12-21)
 
 Deskroom now starts locked down, and you open up what you need. Answers a third review, which asked for safe defaults.

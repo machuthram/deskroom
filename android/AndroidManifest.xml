@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deskroom for Android: your own Deskroom full screen. build.sh adds the version from CHANGELOG.md or the release tag. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.machuthram.deskroom">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <!-- usesCleartextTraffic: http:// addresses on a home network or VPN open too; the address box asks for https:// where possible -->
+  <application android:label="Deskroom" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:hardwareAccelerated="true"
+      android:allowBackup="false" android:usesCleartextTraffic="true">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
+        android:windowSoftInputMode="adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
