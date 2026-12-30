@@ -270,7 +270,7 @@ function settingsApp(section = 'appearance') {
       g2.append(row('Overview', mk('span', 'hint', 'F3 or Ctrl-↑')), row('Application windows', mk('span', 'hint', 'Ctrl-↓')), row('Switch Spaces', mk('span', 'hint', 'Ctrl-← / Ctrl-→, or swipe on the desktop')), row('Apps', mk('span', 'hint', 'F4')), row('Search', mk('span', 'hint', 'Ctrl-Space')), row('App switcher', mk('span', 'hint', 'Option-Tab (⌘-Tab is kept by your computer)')));
     } else if (sec === 'wallpaper') {
       const grid = group.appendChild(mk('div', 'wp-grid'));
-      for (const [v, l] of Object.entries(WALLPAPERS)) { const b = grid.appendChild(btn('', () => { set('wallpaper', v); w.show(sec); }, 'wp' + (PREFS.wallpaper === v ? ' on' : ''))); b.append(mk('span', 'wp-swatch wp-' + v), mk('span', '', l)); }
+      for (const [v, l] of Object.entries(WALLPAPERS)) { const b = grid.appendChild(btn('', () => { set('wallpaper', v); w.show(sec); }, 'wp' + (PREFS.wallpaper === v ? ' on' : ''))); b.append(mk('span', 'wp-swatch'), mk('span', '', l)); b.firstChild.dataset.wallpaper = v; }
     } else if (sec === 'security') { // set on the server (see the README); shown here so you can check them
       const f = SYS.features || {}, ro = (SYS.drives || []).filter(d => d.ro);
       group.append(row('Mode', mk('span', 'hint', { safe: 'Safe: look only', standard: 'Standard', admin: 'Admin' }[f.mode] || '—'), 'DESKROOM_MODE: safe, standard or admin'),

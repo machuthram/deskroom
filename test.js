@@ -19,7 +19,8 @@ const dockerApi = (req, res) => {
 const dockSock = path.join(tmp, 'docker.sock'), fakeSock = http.createServer(dockerApi).listen(dockSock), fakeTcp = http.createServer(dockerApi).listen(0, '127.0.0.1');
 const PW = 'correct horse battery';
 // this server: everything on (admin), but Docker view-only and no two-factor codes; the servers further down check the defaults
-Object.assign(process.env, { HOME: tmp, DESKROOM_MODE: 'admin', DESKROOM_DOCKER: 'read', DESKROOM_2FA: 'off', DESKROOM_DRIVES: `C:System:${root},D:Data:${data}`, DESKROOM_DESKTOP: '/D/Desktop', DESKROOM_PASSWORD: PW, DOCKER_SOCK: dockSock });
+// bash, whatever your own shell is: zsh would greet the empty home folder with its first-start questions
+Object.assign(process.env, { HOME: tmp, SHELL: '/bin/bash', DESKROOM_MODE: 'admin', DESKROOM_DOCKER: 'read', DESKROOM_2FA: 'off', DESKROOM_DRIVES: `C:System:${root},D:Data:${data}`, DESKROOM_DESKTOP: '/D/Desktop', DESKROOM_PASSWORD: PW, DOCKER_SOCK: dockSock });
 const activity = [], log = console.log; console.log = (...a) => activity.push(a.join(' ')); // the server's activity lines, checked below
 const server = require('./server');
 
@@ -375,6 +376,9 @@ server.listen(0, '127.0.0.1', async () => {
     const homeD = path.join(tmp, 'homeD'); fs.mkdirSync(path.join(homeD, '.config/deskroom'), { recursive: true }); fs.writeFileSync(path.join(homeD, '.config/deskroom/2fa'), '\n');
     const damaged = spawnSync(process.execPath, ['server.js'], { cwd: __dirname, env: { PATH: process.env.PATH, HOME: homeD, DESKROOM_PASSWORD: PW, DESKROOM_2FA: '1', PORT: '0' }, encoding: 'utf8', timeout: 10000 });
     assert.notEqual(damaged.status, 0); assert.match(damaged.stderr, /two-factor key .* is damaged/, 'a damaged 2FA key stops the start: its codes would be anyone’s');
+    // wm.js builds these class names from parts ('l-' + …, 'rz-' + …), so nothing names them in full and their styles are easy to lose
+    const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+    for (const c of ['l-close', 'l-min', 'l-zoom', 'rz-n', 'rz-s', 'rz-e', 'rz-w', 'rz-ne', 'rz-nw', 'rz-se', 'rz-sw']) assert.match(css, new RegExp(`\\.${c}[ ,][^{]*\\{`), `style.css has a rule for .${c}`);
     log('all deskroom checks passed');
   } finally {
     for (const k of kids) k.kill();

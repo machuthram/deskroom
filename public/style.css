@@ -125,6 +125,8 @@ body.mc .window:hover { box-shadow: 0 0 0 4px var(--accent), var(--shadow); }
 .titlebar.tall { height: 52px; padding-right: 12px; }
 .lights { display: flex; gap: 8px; padding-left: 12px; flex: none; z-index: 2; }
 .light { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; position: relative; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.18); }
+.l-close { background: #ff5f57; } .l-min { background: #febc2e; } .l-zoom { background: #28c840; }
+.l-close::after { content: "✕"; } .l-min::after { content: "−"; } .l-zoom::after { content: "+"; }
 .window:not(.active) .lights:not(:hover) .light { background: var(--light-off); }
 .light::after { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 700 9px/1 var(--font); color: rgba(0,0,0,.55); opacity: 0; }
 .lights:hover .light::after { opacity: 1; }
@@ -145,7 +147,10 @@ body.mc .window:hover { box-shadow: 0 0 0 4px var(--accent), var(--shadow); }
 .tb-search { width: 170px; height: 28px; border: 0; border-radius: 7px; background: var(--field); padding: 0 10px; outline: none; }
 .tb-search:focus { box-shadow: 0 0 0 3px rgba(0,122,255,.35); }
 .window-body { flex: 1; min-height: 0; display: flex; position: relative; }
-.rz { position: absolute; z-index: 3; }
+.rz { position: absolute; z-index: 3; touch-action: none; }
+.rz-n, .rz-s { left: 0; right: 0; height: 5px; cursor: ns-resize; } .rz-e, .rz-w { top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.rz-ne, .rz-nw, .rz-se, .rz-sw { width: 12px; height: 12px; } .rz-ne, .rz-sw { cursor: nesw-resize; } .rz-nw, .rz-se { cursor: nwse-resize; }
+.rz-n, .rz-ne, .rz-nw { top: 0; } .rz-s, .rz-se, .rz-sw { bottom: 0; } .rz-e, .rz-ne, .rz-se { right: 0; } .rz-w, .rz-nw, .rz-sw { left: 0; }
 .window.full .rz { display: none; }
 .dragging iframe { pointer-events: none; }
 
@@ -259,7 +264,7 @@ body.mc .window:hover { box-shadow: 0 0 0 4px var(--accent), var(--shadow); }
 .ap-opt, .wp { border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; }
 .ap-swatch { width: 70px; height: 46px; border-radius: 8px; box-shadow: 0 0 0 1px var(--sep); }
 .ap-swatch.light { background: linear-gradient(#f4f4f6 30%, #fff 30%); } .ap-swatch.dark { background: linear-gradient(#2a2a2c 30%, #1c1c1e 30%); } .ap-swatch.auto { background: linear-gradient(90deg, #f4f4f6 50%, #1c1c1e 50%); }
-.wp-swatch { width: 120px; height: 76px; border-radius: 8px; }
+.wp-swatch { width: 120px; height: 76px; border-radius: 8px; background: var(--wp) center / cover; } /* its data-wallpaper picks the --wp */
 .ap-opt.on .ap-swatch, .wp.on .wp-swatch { box-shadow: 0 0 0 3px var(--accent); }
 
 /* ---------- App Store ---------- */

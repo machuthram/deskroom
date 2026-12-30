@@ -1,5 +1,14 @@
 # Changes
 
+## 0.3.2 (2026-12-31)
+
+Fixed:
+
+- **Windows can be resized with the pointer**: pull any edge or corner. The styles for this were missing.
+- The three buttons of a window have their colours, and show their signs when you point at them.
+- Settings → Wallpaper shows a picture of each wallpaper.
+- `node test.js` passes on computers whose login shell is zsh.
+
 ## 0.3.1 (2026-12-21)
 
 Deskroom has an app for Android.
